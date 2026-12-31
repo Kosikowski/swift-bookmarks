@@ -50,7 +50,8 @@ public struct SandboxEnvironment: Sendable, Hashable {
 
     /// The user's real home directory, which differs from `FileManager`'s home inside the sandbox.
     public static var realHomeDirectory: URL {
-        #if os(macOS)
+        // A Mac Catalyst app is an iOS app to the compiler, and sandboxed like a Mac app.
+        #if os(macOS) || targetEnvironment(macCatalyst)
         if let path = passwordHomeDirectory(of: getuid()) {
             return URL(filePath: path, directoryHint: .isDirectory)
         }
@@ -58,7 +59,7 @@ public struct SandboxEnvironment: Sendable, Hashable {
         return URL.homeDirectory
     }
 
-    #if os(macOS)
+    #if os(macOS) || targetEnvironment(macCatalyst)
     static func passwordHomeDirectory(of user: uid_t) -> String? {
         let suggestedSize = sysconf(_SC_GETPW_R_SIZE_MAX)
         var buffer = [CChar](repeating: 0, count: suggestedSize > 0 ? suggestedSize : 4096)

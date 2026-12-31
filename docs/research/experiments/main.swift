@@ -1,7 +1,19 @@
+// What it does: creates bookmarks with every creation option, resolves them with every
+// resolution option, then renames, atomically rewrites, moves back and deletes the file and
+// resolves again each time. Also covers recorded resource values, a symbolic link and garbage
+// bytes.
+// How to run: swift docs/research/experiments/main.swift <existing folder>
+// What it needs: macOS, unsandboxed. It works only inside
+// <existing folder>/swift-bookmarks-experiment-main, which it deletes and recreates on each
+// run; nothing else in the folder you pass is touched.
+// Where results go: standard output. Summarised in docs/research/README.md, marked [EXP].
+
 import Foundation
 setvbuf(stdout,nil,_IONBF,0)
 let fm = FileManager.default
-let base = URL(fileURLWithPath: CommandLine.arguments[1])
+guard CommandLine.arguments.count > 1 else { print("usage: main.swift <existing folder>"); exit(64) }
+// A folder of the experiment's own: the folder passed in is never deleted.
+let base = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("swift-bookmarks-experiment-main")
 try? fm.removeItem(at: base); try! fm.createDirectory(at: base, withIntermediateDirectories: true)
 let f = base.appendingPathComponent("a.txt"); try! "hello".write(to: f, atomically: false, encoding: .utf8)
 func mk(_ name: String, _ o: URL.BookmarkCreationOptions, _ u: URL = f) -> Data? {

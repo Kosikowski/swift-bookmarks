@@ -6,15 +6,19 @@ struct FailureClassifier: Sendable {
     let itemExists: @Sendable (String) -> Bool?
     /// Whether the item with an identity exists anywhere, `nil` when that can't be told.
     let identityExists: @Sendable (FileIdentity) -> Bool?
+    /// The UUID of the volume mounted at a path, `nil` when that can't be told.
+    let volumeUUID: @Sendable (String) -> String?
 
     init(
         isVolumeMounted: @escaping @Sendable (String) -> Bool,
         itemExists: @escaping @Sendable (String) -> Bool? = { _ in nil },
-        identityExists: @escaping @Sendable (FileIdentity) -> Bool? = { _ in nil }
+        identityExists: @escaping @Sendable (FileIdentity) -> Bool? = { _ in nil },
+        volumeUUID: @escaping @Sendable (String) -> String? = { _ in nil }
     ) {
         self.isVolumeMounted = isVolumeMounted
         self.itemExists = itemExists
         self.identityExists = identityExists
+        self.volumeUUID = volumeUUID
     }
 
     /// - Parameter identity: The item's identity as last known, which tells an item that moved
@@ -24,7 +28,7 @@ struct FailureClassifier: Sendable {
         switch (error.domain, error.code) {
         case (NSCocoaErrorDomain, NSFileNoSuchFileError),
              (NSCocoaErrorDomain, NSFileReadNoSuchFileError):
-            return missingOrUnmounted(recorded)
+            return missingOrUnmounted(recorded, identity: identity)
         case (NSCocoaErrorDomain, NSFileReadCorruptFileError):
             guard let recorded else { return .corrupt }
             // Inside the App Sandbox, a security-scoped bookmark to an item that was deleted
@@ -35,7 +39,7 @@ struct FailureClassifier: Sendable {
                 if let identity, identityExists(identity) == true {
                     return .needsRegrant
                 }
-                return missingOrUnmounted(recorded)
+                return missingOrUnmounted(recorded, identity: identity)
             }
             return .needsRegrant
         case (NSCocoaErrorDomain, NSFileReadNoPermissionError),
@@ -55,7 +59,7 @@ struct FailureClassifier: Sendable {
         case (NSPOSIXErrorDomain, Int(EPERM)), (NSPOSIXErrorDomain, Int(EACCES)):
             return .denied
         case (NSPOSIXErrorDomain, Int(ENOENT)):
-            return missingOrUnmounted(recorded)
+            return missingOrUnmounted(recorded, identity: identity)
         case (NSPOSIXErrorDomain, Int(ETIMEDOUT)):
             return .timedOut
         default:
@@ -70,10 +74,18 @@ struct FailureClassifier: Sendable {
         }
     }
 
-    private func missingOrUnmounted(_ recorded: RecordedValues?) -> BookmarkFailure {
+    private func missingOrUnmounted(_ recorded: RecordedValues?, identity: FileIdentity?) -> BookmarkFailure {
         guard let recorded, !recorded.isOnBootVolume, let volumePath = recorded.volumePath else {
             return .missing
         }
-        return isVolumeMounted(volumePath) ? .missing : .volumeUnavailable(name: recorded.volumeName)
+        guard isVolumeMounted(volumePath) else {
+            return .volumeUnavailable(name: recorded.volumeName)
+        }
+        // Another volume can be mounted where the item's volume was, as two disks with the
+        // same name are, one after the other. The item isn't gone then: its volume is.
+        if let expected = identity?.volumeUUID, let mounted = volumeUUID(volumePath), mounted != expected {
+            return .volumeUnavailable(name: recorded.volumeName)
+        }
+        return .missing
     }
 }

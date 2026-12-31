@@ -130,6 +130,15 @@ final class ScopeHandle: Sendable {
         state.withLock { $0.holders == 0 }
     }
 
+    /// Whether a lease on this item gives access to the items inside it: it's held, and its
+    /// start succeeded or was never needed. Inside the App Sandbox, a start that was refused
+    /// grants nothing, so an item it would cover must be reached some other way.
+    var coversItsContents: Bool {
+        state.withLock { state in
+            state.holders > 0 && (state.didStart || !startsAccess || !engine.environment.isSandboxed)
+        }
+    }
+
     var holdsStartedScope: Bool {
         state.withLock { $0.holders > 0 && $0.didStart }
     }

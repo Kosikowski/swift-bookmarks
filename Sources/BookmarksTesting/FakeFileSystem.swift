@@ -27,6 +27,9 @@ struct FakeFileSystem: Sendable {
     var caseInsensitiveVolumes: Set<String> = []
     var volumesWithoutUUID: Set<String> = []
     var freelyAccessible: Set<String> = []
+    /// The app's container, which is reachable without a grant but can't hold the targets of
+    /// document-scoped bookmarks.
+    var containers: Set<String> = []
     var aliasFiles: [String: BookmarkData] = [:]
     /// The key of document-scoped bookmarks anchored on an item, by item, as the system keeps
     /// it in the item's extended attributes.
@@ -34,6 +37,9 @@ struct FakeFileSystem: Sendable {
     var nextDocumentKey = 1
 
     var issued: Set<String> = []
+    /// Paths of URLs resolved from bookmarks that carry no scope. Starting access on one
+    /// fails, as the system's call does, without it being a URL the test made up.
+    var resolvedWithoutScope: Set<String> = []
     var outstanding: [String: Int] = [:]
     var unbalancedStops: [String] = []
     var unissuedStarts: [String] = []
@@ -117,13 +123,24 @@ struct FakeFileSystem: Sendable {
         items[path]?.isDirectory = false
     }
 
-    mutating func removeItem(at path: String) {
-        for key in items.keys where Self.isDescendant(key, of: path) && key != "/" {
-            items[key] = nil
-        }
+    /// Whether `path` is inside the app's container.
+    func isInContainer(_ path: String) -> Bool {
+        containers.contains { Self.isDescendant(path, of: $0) }
     }
 
-    mutating func moveItem(from source: String, to destination: String) {
+    @discardableResult
+    mutating func removeItem(at path: String) -> Bool {
+        guard items[path] != nil, path != "/" else { return false }
+        for key in items.keys where Self.isDescendant(key, of: path) && key != "/" {
+            items[key] = nil
+            aliasFiles[key] = nil
+        }
+        return true
+    }
+
+    @discardableResult
+    mutating func moveItem(from source: String, to destination: String) -> Bool {
+        guard items[source] != nil else { return false }
         if let parent = Self.parent(of: destination), items[parent] == nil {
             addItem(at: parent, isDirectory: true)
         }
@@ -137,12 +154,20 @@ struct FakeFileSystem: Sendable {
                 moved = FakeItem(id: nextItemID, isDirectory: item.isDirectory, linkTarget: item.linkTarget)
                 nextItemID += 1
             }
-            items[destination + String(path.dropFirst(source.count))] = moved
+            let target = destination + String(path.dropFirst(source.count))
+            items[target] = moved
+            // An alias file's contents travel with it.
+            if let alias = aliasFiles.removeValue(forKey: path) {
+                aliasFiles[target] = alias
+            }
         }
+        return true
     }
 
     mutating func replaceItem(at path: String, keepingExtendedAttributes: Bool) {
         guard let existing = items[path] else { return }
+        // The new item is whatever was written, which isn't the alias that was there.
+        aliasFiles[path] = nil
         items[path] = FakeItem(id: nextItemID, isDirectory: existing.isDirectory)
         if let key = documentKeys.removeValue(forKey: existing.id), keepingExtendedAttributes {
             documentKeys[nextItemID] = key

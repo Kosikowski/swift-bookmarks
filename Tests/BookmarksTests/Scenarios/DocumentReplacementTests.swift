@@ -14,6 +14,8 @@ struct DocumentReplacementTests {
 
     init() {
         engine.addItem(at: "/Users/me/Report.pages", isDirectory: false)
+        // The app has the document open, so it holds access to it.
+        engine.makeAccessibleWithoutGrant("/Users/me/Report.pages")
         engine.addItem(at: "/Users/me/Images/chart.png", isDirectory: false)
         engine.addItem(at: "/Users/me/Images/photo.png", isDirectory: false)
         service = Fixtures.service(engine)
@@ -93,6 +95,7 @@ struct DocumentReplacementTests {
 
         engine.replaceItem(at: "/Users/me/Report.pages", keepingExtendedAttributes: true)
         engine.moveItem(from: "/Users/me/Report.pages", to: "/Users/me/Moved.pages")
+        engine.makeAccessibleWithoutGrant("/Users/me/Moved.pages")
 
         let moved = service.documents(anchoredOn: URL(filePath: "/Users/me/Moved.pages"))
         #expect(try await moved.resolve(data).displayPath == "/Users/me/Images/chart.png")

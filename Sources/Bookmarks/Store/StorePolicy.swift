@@ -51,7 +51,9 @@ public struct StorePolicy: Sendable {
     public var ordering: RecordOrdering
     /// The maximum number of records. When an addition goes beyond it, ``eviction`` decides
     /// which records are removed; by default the least recent: the oldest in insertion order,
-    /// the least recently used in most-recently-used order.
+    /// the least recently used in most-recently-used order. Leases don't protect a record:
+    /// one that is evicted while leased keeps its access until its leases end, and
+    /// ``BookmarkStore/evictions(bufferingPolicy:)`` still reports it. Pin a record to keep it.
     public var limit: Int?
     /// Which records go when an addition takes the store past ``limit``, and which never do.
     public var eviction: EvictionPolicy

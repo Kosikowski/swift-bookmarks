@@ -233,11 +233,45 @@ struct GrantValidatorTests {
         }
 
         @Test func uninspectableItemsAreRefused() async {
+            engine.addItem(at: "/Users/me/Private")
+            engine.refuseInspection(of: "/Users/me/Private")
+
             let error = await #expect(throws: BookmarkError.self) {
-                try await service.adopt(engine.grant("/Users/me/Missing", origin: .openPanel), validators: [.directoryOnly])
+                try await service.adopt(engine.grant("/Users/me/Private", origin: .openPanel), validators: [.directoryOnly])
             }
 
-            #expect(error?.failure == .refused(.uninspectable(path: "/Users/me/Missing")))
+            #expect(error?.failure == .refused(.uninspectable(path: "/Users/me/Private/")))
+            #expect(error?.failure.recommendation == .regrant)
+            #expect(engine.calls.creations == 0)
+            #expect(engine.isBalanced)
+        }
+
+        /// A save panel's file that isn't written yet: the same failure as without validators.
+        @Test func anItemThatIsNotThereIsMissingNotRefused() async {
+            let withValidators = await #expect(throws: BookmarkError.self) {
+                try await service.adopt(engine.grant("/Users/me/Missing", origin: .savePanel), validators: [.fileOnly])
+            }
+            let without = await #expect(throws: BookmarkError.self) {
+                try await service.adopt(engine.grant("/Users/me/Missing", origin: .savePanel))
+            }
+
+            #expect(withValidators?.failure == .missing)
+            #expect(withValidators?.lastKnownPath == "/Users/me/Missing")
+            #expect(without?.failure == .missing)
+            #expect(engine.calls.creations == 1, "only the call without validators got as far as creating")
+            #expect(engine.isBalanced)
+        }
+
+        @Test func aDocumentBookmarkToAMissingTargetIsMissing() async {
+            engine.addItem(at: "/Users/me/Report.pages", isDirectory: false)
+            engine.makeAccessibleWithoutGrant("/Users/me/Report.pages")
+            let documents = service.documents(anchoredOn: URL(filePath: "/Users/me/Report.pages"))
+
+            let error = await #expect(throws: BookmarkError.self) {
+                try await documents.create(for: engine.grant("/Users/me/Images/gone.png", origin: .openPanel))
+            }
+
+            #expect(error?.failure == .missing)
             #expect(engine.isBalanced)
         }
 

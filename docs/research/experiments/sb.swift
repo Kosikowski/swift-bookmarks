@@ -1,5 +1,17 @@
+// What it does: resolves the bookmarks mk.swift wrote and checks what a sandboxed process can
+// read before and after starting access, whether starts are counted per URL instance, whether
+// a URL rebuilt from a string carries the scope, and how many scopes can be started.
+// How to run: build it, sign the binary with the com.apple.security.app-sandbox entitlement,
+// then run: ./sb <mk.swift's output folder> <the target path mk.swift printed>
+// What it needs: macOS and a sandboxed, signed binary. Run unsandboxed it only shows that
+// everything is readable. Writes nothing. The limit test starts up to 100,000 scopes and stops
+// them again.
+// Where results go: standard output. The sandboxed run could not be done here (see the note at
+// the top of docs/research/README.md), so its claims there are marked [UNVERIFIED].
+
 import Foundation
 setvbuf(stdout,nil,_IONBF,0)
+guard CommandLine.arguments.count > 2 else { print("usage: sb <mk.swift's output folder> <the target path mk.swift printed>"); exit(64) }
 let bmdir = URL(fileURLWithPath: CommandLine.arguments[1])
 let target = CommandLine.arguments[2]
 func load(_ n: String) -> Data { try! Data(contentsOf: bmdir.appendingPathComponent(n)) }

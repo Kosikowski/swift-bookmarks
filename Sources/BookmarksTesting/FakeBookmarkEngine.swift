@@ -10,8 +10,14 @@ import Synchronization
 /// key as the system does, in an extended attribute that a plain atomic replace loses. In a
 /// sandboxed environment, a security-scoped bookmark to a deleted item fails with
 /// `NSFileReadCorruptFileError` (259), as it does in the App Sandbox. In a sandboxed environment, creating a bookmark requires
-/// access to the item, as the real system does, and every start and stop is counted per path
-/// so tests can assert that access is balanced.
+/// access to the item, as the real system does, and so do replacing an item, reading and
+/// writing an alias file and using a document as the anchor of document-scoped bookmarks.
+/// Every start and stop is counted per path so tests can assert that access is balanced.
+///
+/// The engine knows paths, not URL instances. Starting access works for any URL whose path a
+/// grant or a scoped bookmark gave out, so it can't catch a URL the app rebuilt from a stored
+/// path once that path was given out: the real call fails there. It does catch a start on a
+/// path that was never given out; see ``startsOnUnissuedURLs``.
 public final class FakeBookmarkEngine: FileSystemEngine {
     public let environment: SandboxEnvironment
 
@@ -47,13 +53,21 @@ public final class FakeBookmarkEngine: FileSystemEngine {
     }
 
     /// Removes an item and everything inside it.
-    public func removeItem(at path: String) {
+    ///
+    /// - Returns: Whether there was an item at `path`. `false` usually means the path in the
+    ///   test's setup is misspelled.
+    @discardableResult
+    public func removeItem(at path: String) -> Bool {
         state.withLock { $0.removeItem(at: path) }
     }
 
     /// Moves an item and everything inside it. Identities follow a move within a volume; a
     /// move to another volume copies and deletes, as the system does, so they change.
-    public func moveItem(from source: String, to destination: String) {
+    ///
+    /// - Returns: Whether there was an item at `source`. `false` usually means the path in the
+    ///   test's setup is misspelled.
+    @discardableResult
+    public func moveItem(from source: String, to destination: String) -> Bool {
         state.withLock { $0.moveItem(from: source, to: destination) }
     }
 
@@ -77,9 +91,13 @@ public final class FakeBookmarkEngine: FileSystemEngine {
         }
     }
 
-    /// Mounts a volume at `path`, such as `/Volumes/External`.
+    /// Mounts a volume at `path`, such as `/Volumes/External`. The volume's root folder is an
+    /// item like any other, so its identity names the volume.
     public func mountVolume(at path: String) {
-        state.withLock { _ = $0.mountedVolumes.insert(path) }
+        state.withLock { state in
+            state.mountedVolumes.insert(path)
+            state.addItem(at: path, isDirectory: true)
+        }
     }
 
     /// Unmounts the volume at `path`. Items on it become unreachable until it's mounted again.
@@ -101,9 +119,22 @@ public final class FakeBookmarkEngine: FileSystemEngine {
         state.withLock { _ = $0.volumesWithoutUUID.insert(path) }
     }
 
-    /// Marks `path` and everything inside it as reachable without a grant, like the app's container.
+    /// Marks `path` and everything inside it as reachable without a grant, like a folder one
+    /// of the app's entitlements covers, such as Downloads. For the app's own container, use
+    /// ``makeAppContainer(at:)``.
     public func makeAccessibleWithoutGrant(_ path: String) {
         state.withLock { _ = $0.freelyAccessible.insert(path) }
+    }
+
+    /// Marks `path` and everything inside it as the app's container: reachable without a
+    /// grant, like ``makeAccessibleWithoutGrant(_:)``, but refused as the target of a
+    /// document-scoped bookmark, as the App Sandbox refuses items in the container and the
+    /// temporary folder.
+    public func makeAppContainer(at path: String) {
+        state.withLock { state in
+            state.freelyAccessible.insert(path)
+            state.containers.insert(path)
+        }
     }
 
     /// Whether an item exists at `path` and its volume is mounted.
@@ -239,8 +270,10 @@ public final class FakeBookmarkEngine: FileSystemEngine {
         state.withLock { $0.unbalancedStops }
     }
 
-    /// Starts on URLs that were neither granted nor resolved by this engine. They return `false`,
-    /// as the system does for URLs that carry no scope.
+    /// Starts on URLs whose path this engine neither granted nor resolved. They return `false`,
+    /// as the system does for URLs that carry no scope, and usually mean the app rebuilt a URL
+    /// from a path. ``isBalanced`` doesn't count them, since nothing was started; assert
+    /// ``isClean`` to fail on them too.
     public var startsOnUnissuedURLs: [String] {
         state.withLock { $0.unissuedStarts }
     }
@@ -248,6 +281,11 @@ public final class FakeBookmarkEngine: FileSystemEngine {
     /// Whether every start has been balanced by exactly one stop.
     public var isBalanced: Bool {
         balanceReport.isBalanced
+    }
+
+    /// Whether access is balanced and no start was tried on a URL this engine didn't give out.
+    public var isClean: Bool {
+        balanceReport.isClean
     }
 
     /// Outstanding starts, unbalanced stops and starts on unissued URLs, in one value that
@@ -306,6 +344,17 @@ public final class FakeBookmarkEngine: FileSystemEngine {
                 guard state.item(at: document.fakePath) != nil else {
                     throw CocoaError.error(.fileReadNoSuchFile)
                 }
+                // The bookmark's key is written to the document, and the sandbox refuses
+                // targets in the app's container. A document the app can't reach fails with
+                // 256, as scripts/probe-document-anchor-access.sh found the system does.
+                if environment.isSandboxed {
+                    guard state.hasAccess(to: document.fakePath) else {
+                        throw CocoaError.error(.fileReadUnknown)
+                    }
+                    guard !state.isInContainer(path) else {
+                        throw CocoaError.error(.fileReadNoPermission)
+                    }
+                }
             }
             guard let item = state.item(at: path) else {
                 throw CocoaError.error(.fileReadNoSuchFile)
@@ -362,6 +411,11 @@ public final class FakeBookmarkEngine: FileSystemEngine {
                 guard let anchor = state.item(at: document.fakePath) else {
                     throw CocoaError.error(.fileNoSuchFile)
                 }
+                // The key is read from the document, and the system answers 256 for one the
+                // app can't reach, as it does when creating.
+                if environment.isSandboxed, !state.hasAccess(to: document.fakePath) {
+                    throw CocoaError.error(.fileReadUnknown)
+                }
                 guard let key = state.documentKeys[anchor.id] else {
                     throw CocoaError.error(.fileReadUnknown)
                 }
@@ -398,7 +452,12 @@ public final class FakeBookmarkEngine: FileSystemEngine {
                 isStale = true
             }
 
-            state.issued.insert(path)
+            // Only a bookmark that carries a scope gives out a URL that access can start on.
+            if payload.flavor.isScoped || payload.flavor == .implicit {
+                state.issued.insert(path)
+            } else {
+                state.resolvedWithoutScope.insert(path)
+            }
             if payload.flavor == .implicit, !options.contains(.withoutImplicitStartAccessing) {
                 state.recordStart(path)
             }
@@ -426,7 +485,11 @@ public final class FakeBookmarkEngine: FileSystemEngine {
             state.calls.starts += 1
             guard !state.refused.contains(path) else { return false }
             guard state.issued.contains(path) else {
-                state.unissuedStarts.append(path)
+                // A URL from a reference or alias bookmark is one the engine gave out, so the
+                // start isn't a mistake of the test's; it just starts nothing.
+                if !state.resolvedWithoutScope.contains(path) {
+                    state.unissuedStarts.append(path)
+                }
                 return false
             }
             state.recordStart(path)
@@ -505,7 +568,10 @@ public final class FakeBookmarkEngine: FileSystemEngine {
             throw CocoaError.error(.fileWriteUnknown)
         }
         let path = url.fakePath
-        state.withLock { state in
+        try state.withLock { state in
+            if environment.isSandboxed, !state.hasAccess(to: path) {
+                throw CocoaError.error(.fileWriteNoPermission)
+            }
             state.addItem(at: path, isDirectory: false)
             state.aliasFiles[path] = data
         }
@@ -515,7 +581,8 @@ public final class FakeBookmarkEngine: FileSystemEngine {
     /// keeping its extended attributes, as the system's implementation does.
     ///
     /// Fails with `NSFileNoSuchFileError` when there is no item at `url` or `write` wrote
-    /// nothing, and with what a failure scripted with ``failReplacement(of:with:)`` says.
+    /// nothing, with `NSFileWriteNoPermissionError` when a sandboxed app holds no access to
+    /// the item, and with what a failure scripted with ``failReplacement(of:with:)`` says.
     public func replaceItem(at url: URL, writing write: (URL) throws -> Void) throws {
         let path = url.fakePath
         let folder = FileManager.default.temporaryDirectory.appending(path: "FakeBookmarkEngine-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -534,6 +601,9 @@ public final class FakeBookmarkEngine: FileSystemEngine {
             guard state.item(at: path) != nil else {
                 throw CocoaError.error(.fileNoSuchFile)
             }
+            if environment.isSandboxed, !state.hasAccess(to: path) {
+                throw CocoaError.error(.fileWriteNoPermission)
+            }
             state.replaceItem(at: path, keepingExtendedAttributes: true)
         }
     }
@@ -543,6 +613,9 @@ public final class FakeBookmarkEngine: FileSystemEngine {
         return try state.withLock { state in
             guard state.item(at: path) != nil, let data = state.aliasFiles[path] else {
                 throw CocoaError.error(.fileReadNoSuchFile)
+            }
+            if environment.isSandboxed, !state.hasAccess(to: path) {
+                throw CocoaError.error(.fileReadNoPermission)
             }
             return data
         }

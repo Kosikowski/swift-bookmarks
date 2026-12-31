@@ -1,7 +1,20 @@
+// What it does: more unsandboxed bookmark behaviour: bookmarks to missing files,
+// document-scoped bookmarks and their anchors, hard links, a renamed parent folder, custom
+// resource values, timings of 1,000 creations and resolutions, alias files, and refreshing a
+// stale bookmark.
+// How to run: swift docs/research/experiments/t2.swift <existing folder>
+// What it needs: macOS, unsandboxed. It works only inside
+// <existing folder>/swift-bookmarks-experiment-t2, which it deletes and recreates on each run;
+// nothing else in the folder you pass is touched. Reads /etc/hosts.
+// Where results go: standard output. Summarised in docs/research/README.md, marked [EXP].
+
 import Foundation
 setvbuf(stdout,nil,_IONBF,0)
 let fm = FileManager.default
-let base = URL(fileURLWithPath: CommandLine.arguments[1]); try? fm.removeItem(at: base); try! fm.createDirectory(at: base, withIntermediateDirectories: true)
+guard CommandLine.arguments.count > 1 else { print("usage: t2.swift <existing folder>"); exit(64) }
+// A folder of the experiment's own: the folder passed in is never deleted.
+let base = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("swift-bookmarks-experiment-t2")
+try? fm.removeItem(at: base); try! fm.createDirectory(at: base, withIntermediateDirectories: true)
 let f = base.appendingPathComponent("a.txt"); try! "a".write(to: f, atomically: false, encoding: .utf8)
 print("path URL start (non-sandboxed):", URL(fileURLWithPath: "/etc/hosts").startAccessingSecurityScopedResource())
 do { _ = try base.appendingPathComponent("nope.txt").bookmarkData(); } catch let e as NSError { print("bookmark missing file:", e.domain, e.code, e.localizedDescription) }

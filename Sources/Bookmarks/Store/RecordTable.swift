@@ -118,13 +118,16 @@ struct RecordTable<Key: Hashable & Sendable, Metadata: Sendable & Equatable>: Se
         ordering: RecordOrdering
     ) -> Record? {
         guard var record = records[key] else { return nil }
+        // An identity belongs to the item it was read from: without a new one, the old one is
+        // kept only while the record still points at the same place.
+        let knownIdentity = NormalizedPath(record.lastKnownPath).matches(NormalizedPath(path)) ? record.fileIdentity : nil
         record.data = data
         record.kind = kind
         record.lastKnownPath = path
-        record.fileIdentity = identity ?? record.fileIdentity
+        record.fileIdentity = identity ?? knownIdentity
         record.status = status
         record.refreshedAt = date
-        record.lastUsedAt = usedAt ?? record.lastUsedAt
+        record.lastUsedAt = Self.later(usedAt, record.lastUsedAt)
         records[key] = record
         modified.insert(key)
         invalidate(key)
@@ -161,10 +164,14 @@ struct RecordTable<Key: Hashable & Sendable, Metadata: Sendable & Equatable>: Se
 
     /// Sets where `key`'s item is. A path-only record, whose path is all the store has, also
     /// takes `identity` and forgets its status, and resolutions of its old path no longer
-    /// commit.
+    /// commit. The same happens when the path is unchanged but `identity` shows that another
+    /// item is there now.
     mutating func setLastKnownPath(_ key: Key, to path: String, identity: FileIdentity?) -> Record? {
         guard var record = records[key] else { return nil }
-        guard record.lastKnownPath != path else { return record }
+        if record.lastKnownPath == path {
+            let holdsAnotherItem = !record.hasBookmark && identity != nil && identity != record.fileIdentity
+            guard holdsAnotherItem else { return record }
+        }
         record.lastKnownPath = path
         if !record.hasBookmark {
             record.fileIdentity = identity
@@ -258,7 +265,14 @@ struct RecordTable<Key: Hashable & Sendable, Metadata: Sendable & Equatable>: Se
         dropping: Bool,
         at date: Date
     ) {
-        guard isCurrent(snapshot), var record = records[snapshot.key] else { return }
+        // A path-only record that got its bookmark, or another path, since the snapshot keeps
+        // its generation, so the failure of what the snapshot held says nothing about it.
+        guard
+            isCurrent(snapshot),
+            var record = records[snapshot.key],
+            record.data == snapshot.record.data,
+            record.hasBookmark || record.lastKnownPath == snapshot.record.lastKnownPath
+        else { return }
         if dropping {
             _ = remove(snapshot.key)
             evictions.append(StoreEviction(record: record, reason: .failure(failure)))
@@ -285,7 +299,8 @@ struct RecordTable<Key: Hashable & Sendable, Metadata: Sendable & Equatable>: Se
                 invalidate(key)
                 continue
             }
-            if old.data != new.data || old.kind != new.kind {
+            // A path-only record is resolved by its path, so a new path is a new item to resolve.
+            if old.data != new.data || old.kind != new.kind || (!new.hasBookmark && old.lastKnownPath != new.lastKnownPath) {
                 invalidate(key)
             }
             if !Self.sameState(old, new) || old.metadata != new.metadata {
@@ -297,7 +312,14 @@ struct RecordTable<Key: Hashable & Sendable, Metadata: Sendable & Equatable>: Se
     }
 
     private func withKnownState(_ loaded: Record) -> Record {
-        guard let known = records[loaded.key], known.data == loaded.data, known.kind == loaded.kind else {
+        // A path-only record's path is what it stores, so a loaded one with another path is
+        // another record, not this one with state to restore.
+        guard
+            let known = records[loaded.key],
+            known.data == loaded.data,
+            known.kind == loaded.kind,
+            known.hasBookmark || known.lastKnownPath == loaded.lastKnownPath
+        else {
             return loaded
         }
         var record = loaded
@@ -334,6 +356,12 @@ struct RecordTable<Key: Hashable & Sendable, Metadata: Sendable & Equatable>: Se
         nextGeneration += 1
         generations[key] = nextGeneration
         invalidated.insert(key)
+    }
+
+    /// The later of two dates, or the one that exists.
+    static func later(_ lhs: Date?, _ rhs: Date?) -> Date? {
+        guard let lhs, let rhs else { return lhs ?? rhs }
+        return max(lhs, rhs)
     }
 
     private static func sameState(_ lhs: Record, _ rhs: Record) -> Bool {

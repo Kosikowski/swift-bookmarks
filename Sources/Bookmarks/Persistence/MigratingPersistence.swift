@@ -1,5 +1,11 @@
 import Foundation
 
+/// A persistence that can hold records it doesn't return from `load()`, because this version
+/// can't read them.
+protocol UnreadableRecordsHolding {
+    func holdsUnreadableRecords() throws(PersistenceError) -> Bool
+}
+
 /// Records whether a one-time migration has run.
 public struct MigrationMarker: Sendable {
     private let isCompleteCheck: @Sendable () -> Bool
@@ -15,6 +21,10 @@ public struct MigrationMarker: Sendable {
     }
 
     /// Keeps the completion flag as a Boolean in `UserDefaults`.
+    ///
+    /// The standard defaults belong to one app or extension. When several processes share the
+    /// base persistence, such as through an app group, pass the group's `suiteName`, so the
+    /// migration that one of them ran counts for all of them.
     public static func userDefaults(key: String, suiteName: String? = nil) -> MigrationMarker {
         MigrationMarker(
             isComplete: { defaults(suiteName)?.bool(forKey: key) ?? false },
@@ -40,6 +50,10 @@ public struct MigrationMarker: Sendable {
 /// import never loses the original. When the base already holds records, the legacy data is
 /// superseded and cleaned up without being read. The marker keeps a store the user later empties from
 /// being filled again from legacy data.
+///
+/// While a built-in base holds records only a newer version of the app can read, nothing is
+/// imported and nothing is cleaned up: the import could replace them, and they supersede
+/// the legacy data once this version can read them.
 public struct MigratingPersistence<Base: BookmarkPersistence>: BookmarkPersistence {
     public typealias Key = Base.Key
     public typealias Metadata = Base.Metadata
@@ -77,6 +91,11 @@ public struct MigratingPersistence<Base: BookmarkPersistence>: BookmarkPersisten
             // run, so the legacy data is superseded.
             cleanUp()
             marker.markComplete()
+            return current
+        }
+        // Records a newer version wrote aren't among `current`, and an import with one of
+        // their keys would replace them.
+        if let holder = base as? any UnreadableRecordsHolding, try holder.holdsUnreadableRecords() {
             return current
         }
         guard let imported = try legacy(), !imported.isEmpty else {

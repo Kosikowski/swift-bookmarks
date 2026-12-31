@@ -24,6 +24,8 @@ let package = Package(
     targets: [
         .target(
             name: "Bookmarks",
+            // The required-reason APIs the library calls, declared for App Store Connect.
+            resources: [.copy("PrivacyInfo.xcprivacy")],
             swiftSettings: swiftSettings
         ),
         .target(

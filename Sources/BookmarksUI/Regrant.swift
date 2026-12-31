@@ -8,7 +8,8 @@ extension BookmarkStore {
     ///
     /// The bookmark's recorded values say which the item was. For a path-only record, the
     /// item at its path does, and without either a path without an extension counts as a
-    /// folder. The same configuration drives ``regrantWithOpenPanel(_:message:prompt:attachedTo:)``,
+    /// folder. A package, which is a directory that pickers treat as a file, is offered as a
+    /// file; see ``RegrantConfiguration/make(for:recorded:message:prompt:fileTypes:)``. The same configuration drives ``regrantWithOpenPanel(_:message:prompt:attachedTo:)``,
     /// ``regrantWithDocumentPicker(_:from:fileTypes:)`` and the SwiftUI
     /// `bookmarkRegrant(of:in:message:prompt:fileTypes:onCompletion:)` modifier.
     public func regrantConfiguration(

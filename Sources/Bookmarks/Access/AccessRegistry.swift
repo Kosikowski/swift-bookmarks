@@ -11,7 +11,14 @@ public final class AccessRegistry<Key: Hashable & Sendable>: Sendable {
     /// The ledger the registry's scopes are counted in.
     public let ledger: ScopeLedger
     private let engine: any BookmarkEngine
-    private let handles = Mutex<[Key: ScopeHandle]>([:])
+    private struct State {
+        var handles: [Key: ScopeHandle] = [:]
+        /// Handles whose key was detached while leases still held them. They stay here until
+        /// they go idle, so ``endAll()`` and ``startedScopeCount`` still reach them.
+        var detached: [ObjectIdentifier: ScopeHandle] = [:]
+    }
+
+    private let state = Mutex(State())
 
     /// Creates a registry.
     public init(engine: any BookmarkEngine, ledger: ScopeLedger = .shared) {
@@ -23,8 +30,8 @@ public final class AccessRegistry<Key: Hashable & Sendable>: Sendable {
     public func activeLease(for key: Key) -> AccessLease? {
         // Joining only current holders means a handle that went idle, with its stop issued,
         // is never started again this way.
-        handles.withLock { handles in
-            handles[key].flatMap { AccessLease(activeHandle: $0) }
+        state.withLock { state in
+            state.handles[key].flatMap { AccessLease(activeHandle: $0) }
         }
     }
 
@@ -52,8 +59,8 @@ public final class AccessRegistry<Key: Hashable & Sendable>: Sendable {
         isCaseSensitive: Bool = true,
         alreadyStarted: () -> Bool = { false }
     ) -> AccessLease {
-        handles.withLock { handles in
-            if let active = handles[key], !active.isIdle {
+        state.withLock { state in
+            if let active = state.handles[key], !active.isIdle {
                 return AccessLease(handle: active)
             }
             let handle = ScopeHandle(
@@ -66,7 +73,7 @@ public final class AccessRegistry<Key: Hashable & Sendable>: Sendable {
             ) { [weak self] idle in
                 self?.remove(idle, for: key)
             }
-            handles[key] = handle
+            state.handles[key] = handle
             return AccessLease(handle: handle)
         }
     }
@@ -76,32 +83,43 @@ public final class AccessRegistry<Key: Hashable & Sendable>: Sendable {
     ///
     /// Leasing a covering directory avoids one system start per file, which exhausts the
     /// kernel's sandbox extension table. Items from bookmarks that carry no access, such as
-    /// reference bookmarks, never match.
+    /// reference bookmarks, never match, and neither do items whose key was detached or whose
+    /// start the App Sandbox refused.
     public func lease(covering url: URL, access: AccessMode = .readWrite) -> AccessLease? {
         let target = NormalizedPath(url)
-        return handles.withLock { handles in
-            handles.values
-                .filter { $0.access.map { $0.satisfies(access) } ?? false && $0.path.contains(target) }
+        let candidates = state.withLock { state in
+            state.handles.values
+                .filter { $0.access.map { $0.satisfies(access) } ?? false && $0.path.contains(target) && $0.coversItsContents }
                 .sorted { $0.path.components.count > $1.path.components.count }
-                .lazy
-                .compactMap { AccessLease(activeHandle: $0) }
-                .first
+        }
+        // Leases are made outside the registry's lock, and each candidate is tried exactly
+        // once: a lease that ends here may be the item's last, which calls back into the
+        // registry to forget the idle item.
+        for handle in candidates {
+            if let lease = AccessLease(activeHandle: handle) {
+                return lease
+            }
+        }
+        return nil
+    }
+
+    /// Stops tracking `key`. Existing leases keep their access until they end or
+    /// ``endAll()`` is called; new leases resolve again.
+    public func detach(_ key: Key) {
+        state.withLock { state in
+            guard let handle = state.handles.removeValue(forKey: key), !handle.isIdle else { return }
+            state.detached[ObjectIdentifier(handle)] = handle
         }
     }
 
-    /// Stops tracking `key`. Existing leases keep their access until they end; new leases
-    /// resolve again.
-    public func detach(_ key: Key) {
-        handles.withLock { _ = $0.removeValue(forKey: key) }
-    }
-
-    /// Stops all access immediately. Outstanding leases become inactive.
+    /// Stops all access immediately, including access held through detached keys. Outstanding
+    /// leases become inactive.
     ///
     /// Call this at termination, after anything that reads files, such as watchers, has stopped.
     public func endAll() {
-        let all = handles.withLock { handles in
-            defer { handles.removeAll() }
-            return Array(handles.values)
+        let all = state.withLock { state in
+            defer { state = State() }
+            return Array(state.handles.values) + Array(state.detached.values)
         }
         for handle in all {
             handle.invalidate()
@@ -110,19 +128,25 @@ public final class AccessRegistry<Key: Hashable & Sendable>: Sendable {
 
     /// The keys with at least one active lease.
     public var activeKeys: Set<Key> {
-        handles.withLock { Set($0.filter { !$0.value.isIdle }.keys) }
+        state.withLock { Set($0.handles.filter { !$0.value.isIdle }.keys) }
     }
 
-    /// The number of this registry's items whose system start succeeded and is still held.
+    /// The number of this registry's items whose system start succeeded and is still held,
+    /// including items whose key was detached while leased.
     /// ``ScopeLedger/startedScopeCount`` counts the whole process.
     public var startedScopeCount: Int {
-        handles.withLock { $0.values.count { $0.holdsStartedScope } }
+        state.withLock { state in
+            state.handles.values.count { $0.holdsStartedScope } + state.detached.values.count { $0.holdsStartedScope }
+        }
     }
 
     private func remove(_ handle: ScopeHandle, for key: Key) {
-        handles.withLock { handles in
-            if let current = handles[key], current === handle, handle.isIdle {
-                handles[key] = nil
+        state.withLock { state in
+            if let current = state.handles[key], current === handle, handle.isIdle {
+                state.handles[key] = nil
+            }
+            if handle.isIdle {
+                state.detached[ObjectIdentifier(handle)] = nil
             }
         }
     }

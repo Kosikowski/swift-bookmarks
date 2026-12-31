@@ -16,7 +16,7 @@ struct DocumentScopeTests {
 
     init() throws {
         folder = try SandboxFolder()
-        document = try folder.file("Project.braceform", "project")
+        document = try folder.file("Project.plan", "project")
         target = try folder.file("Images/chart.png", "chart")
         documents = service.documents(anchoredOn: document)
     }
@@ -76,6 +76,34 @@ struct DocumentScopeTests {
         #expect(try await documents.resolve(data).displayPath.hasSuffix("/Images/chart.png"))
     }
 
+    /// The user moved the open document: a save must not leave a second file at the old path.
+    @Test func replacingADocumentThatWasMovedAwayFailsAndCreatesNothing() async throws {
+        defer { folder.remove() }
+        let moved = folder.url("Moved.plan")
+        try FileManager.default.moveItem(at: document, to: moved)
+
+        let error = await #expect(throws: BookmarkError.self) {
+            try await documents.replaceDocument(with: Data("saved".utf8))
+        }
+
+        #expect(error?.failure == .missing)
+        #expect(!FileManager.default.fileExists(atPath: document.path(percentEncoded: false)))
+        #expect(folder.contents(of: moved) == "project")
+    }
+
+    @Test func replacingADocumentThroughASymbolicLinkKeepsTheLinkAndTheKey() async throws {
+        defer { folder.remove() }
+        let data = try await bookmark()
+        let link = folder.url("Link.plan")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: document)
+
+        try await service.documents(anchoredOn: link).replaceDocument(with: Data("saved".utf8))
+
+        #expect(folder.contents(of: document) == "saved")
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))) != nil)
+        #expect(try await documents.resolve(data).displayPath.hasSuffix("/Images/chart.png"))
+    }
+
     @Test func fileManagersReplaceKeepsTheKey() async throws {
         defer { folder.remove() }
         let data = try await bookmark()
@@ -119,8 +147,8 @@ struct DocumentScopeTests {
     @Test func movedAndCopiedDocumentsKeepTheirBookmarks() async throws {
         defer { folder.remove() }
         let data = try await bookmark()
-        let moved = folder.url("Moved.braceform")
-        let copy = folder.url("Copy.braceform")
+        let moved = folder.url("Moved.plan")
+        let copy = folder.url("Copy.plan")
 
         try FileManager.default.moveItem(at: document, to: moved)
         try FileManager.default.copyItem(at: moved, to: copy)
@@ -144,7 +172,7 @@ struct DocumentScopeTests {
     @Test func anotherDocumentDoesntResolveThem() async throws {
         defer { folder.remove() }
         let data = try await bookmark()
-        let other = service.documents(anchoredOn: try folder.file("Other.braceform"))
+        let other = service.documents(anchoredOn: try folder.file("Other.plan"))
 
         let withoutKey = await failure(resolving: data, in: other)
         _ = try await other.create(for: .reachable(try folder.file("Images/other.png")))

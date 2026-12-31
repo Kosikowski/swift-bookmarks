@@ -4,12 +4,12 @@
 
 URL bookmarks and security-scoped access for macOS, Mac Catalyst, iOS/iPadOS and visionOS, done once and correctly: every bookmark kind, balanced access, stale refresh inside the scope, typed failures, pluggable storage and test doubles.
 
-Swift 6, macOS 15 / iOS 18 / visionOS 2 / Mac Catalyst 18.
+Swift 6.2 or later (Xcode 26), macOS 15 / iOS 18 / visionOS 2 / Mac Catalyst 18.
 
 ## Installation
 
 ```swift
-.package(url: "https://github.com/Kosikowski/swift-bookmarks.git", from: "0.2.1")
+.package(url: "https://github.com/Kosikowski/swift-bookmarks.git", from: "0.3.0")
 ```
 
 Then add `Bookmarks`, `BookmarksUI` and `BookmarksTesting` to the targets that need them. `BookmarksTesting` belongs in test targets.
@@ -80,7 +80,7 @@ let history = BookmarkStore<String, NoMetadata>(
 
 // Clear the app's own data for every record the store drops.
 Task {
-    for await eviction in history.evictions() { await queries.removeAll(for: eviction.key) }
+    for await eviction in history.evictions() { await notes.removeAll(for: eviction.key) }
 }
 
 // On open: the document's key, by file identity and then by path, or a new one.
@@ -91,7 +91,7 @@ do {
     try await history.add(pathOnly: url, key: key)   // no bookmark now; one is made when it can be
 }
 
-try await history.setPinned(true, for: key)       // it has saved queries
+try await history.setPinned(true, for: key)       // it has saved notes
 let recent = history.snapshot.records             // synchronous, for the UI
 ```
 
@@ -103,8 +103,8 @@ Use `BookmarkService` directly when bookmark bytes live inside your own document
 
 ```swift
 let service = BookmarkService()
-let resolved = try await service.resolve(savedData)
-if resolved.needsPersisting { save(resolved.data) }
+let resolved = try await service.resolve(BookmarkData(savedData))   // savedData: the Data you stored
+if resolved.needsPersisting { save(resolved.data.rawValue) }
 let lease = resolved.beginAccess()
 ```
 
@@ -123,6 +123,7 @@ Or conform your existing store to `BookmarkPersistence` and keep its format byte
 - `store.addAndLease(_:key:metadata:)`: add a granted item and lease it with the resolution adopting it made, so nothing can fail between keeping it and opening it.
 - `store.add(copyOf:key:metadata:)`: move a bookmark from one store to another as it is, without resolving it, so an item that can't be reached now moves too.
 - `service.withAccess(to: grant) { url in … }` and `service.beginAccess(to:)`: use a picked item once, such as writing into a folder the user just chose, without making a bookmark. The grant's access is balanced and the grant is used up.
+- Several `.bookmarkImporter` and `.bookmarkRegrant` modifiers can sit on one view. Apply a plain SwiftUI `fileImporter` before them, not after: SwiftUI presents one importer per view, and a plain one hides the importers inside the view it's attached to.
 - `.bookmarkImporter(isPresented:configuration:onGrants:)` starts in the configuration's `directoryURL` everywhere; on macOS it also shows the `message`, uses `prompt` for the confirm button and shows hidden files when asked. `OpenPanelPicker` honours every option; UIKit's document picker has only a starting folder.
 
 ## Testing apps that use it
@@ -143,14 +144,22 @@ try await store.lease("project").end()
 
 Script failures with `failResolution(of:with:times:)`, `failCreation` and `failReplacement`, and remove them with `clearScriptedFailures(of:)`. The fake models what the App Sandbox does, including a document's bookmark key: `replaceItem(at:)` is a plain atomic write that loses it, `replaceItem(at:keepingExtendedAttributes: true)` a safe save that keeps it.
 
+In a sandboxed environment the fake refuses what the sandbox refuses, so a test has to hold the access the app would hold:
+
+- A URL resolved from a reference or alias bookmark carries no scope, and starting access on it returns `false`.
+- Replacing an item, writing and reading an alias file, and creating or resolving a document-scoped bookmark need access to the item, the alias file's location or the anchor document. Give a document the app has open its access with `makeAccessibleWithoutGrant(_:)` or a grant.
+- `makeAppContainer(at:)` marks the app's container: reachable without a grant, but refused as the target of a document-scoped bookmark.
+
+`isBalanced` says every start had its stop. `isClean` also fails when access was started on a URL whose path the fake never gave out, which usually means the app rebuilt a URL from a stored path. The fake knows paths, not URL instances, so it can't catch a rebuilt URL for a path it did give out.
+
 ## Privacy manifest
 
-An app using the library declares two of Apple's required-reason API categories in its `PrivacyInfo.xcprivacy`:
+The package ships its own `PrivacyInfo.xcprivacy` in the `Bookmarks` target, which is where App Store Connect looks for the required-reason APIs a library calls. It declares:
 
 - `NSPrivacyAccessedAPICategoryFileTimestamp`, reason `3B52.1` (files the user granted access to): to tell whether a bookmarked item still exists, the library calls `lstat` and `getattrlist`.
-- `NSPrivacyAccessedAPICategoryUserDefaults`, reason `CA92.1` (`1C8F.1` for an app group's suite): `UserDefaultsPersistence` and `MigratingPersistence` keep their data in `UserDefaults`. App Store Connect may find the class in the binary even when the app uses neither, so declare it either way.
+- `NSPrivacyAccessedAPICategoryUserDefaults`, reasons `CA92.1` and `1C8F.1` (the app's own defaults and an app group's suite): `UserDefaultsPersistence` and `MigrationMarker.userDefaults` keep their data in `UserDefaults`.
 
-It uses no other required-reason API.
+It uses no other required-reason API, collects no data and does no tracking. An app that calls these APIs in its own code still declares them in its own manifest.
 
 ## Development
 
@@ -158,6 +167,8 @@ It uses no other required-reason API.
 swift test                      # unit, fake-engine, UI and system tests
 xcodebuild test -scheme swift-bookmarks-Package -destination 'platform=iOS Simulator,name=<simulator>'
 ```
+
+The document picker's tests only build for iOS, so run the second command after changing `BookmarksUI`. Scripts that aren't part of the test targets are listed in [docs/test-scripts.md](docs/test-scripts.md).
 
 `swift test` isn't sandboxed. The [integration host](IntegrationHost/README.md) runs system tests inside the App Sandbox (`xcodebuild test` on its scheme) and has probes for the questions that need a person at the Finder. See the [changelog](CHANGELOG.md) for what changed.
 

@@ -8,19 +8,39 @@ import os
 /// ``CorruptionHandling/quarantine`` applies; records this version
 /// can't decode are kept unchanged. `UserDefaults` offers no way to read and write as one
 /// step, so use ``JSONFilePersistence`` for records that several processes change.
-public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metadata: Sendable & Codable>: BookmarkPersistence {
+///
+/// What ``JSONFilePersistence`` says about fields added to `Metadata` and about dates applies
+/// here too.
+///
+/// On iOS, iPadOS and visionOS, an app launched in the background before the device is first
+/// unlocked finds its defaults empty. Loading and saving then fail with
+/// ``PersistenceError/Reason/readFailed`` instead of reading as "no records", so a store
+/// doesn't start empty and replace the stored records with its next change; it loads again
+/// the next time it's used. ``ProtectedDataAvailability`` decides, and can be replaced.
+public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metadata: Sendable & Codable>: BookmarkPersistence, UnreadableRecordsHolding {
     /// The defaults key holding the records.
     public let key: String
     /// The defaults suite, or `nil` for the standard defaults.
     public let suiteName: String?
     /// What happens to undecodable data.
     public let corruption: CorruptionHandling
+    /// Whether the defaults can be read now, or are still locked since the device started.
+    public let protectedData: ProtectedDataAvailability
 
     /// Creates a persistence for `key` in the given suite.
-    public init(key: String, suiteName: String? = nil, corruption: CorruptionHandling = .quarantine) {
+    ///
+    /// - Parameter protectedData: Whether the defaults can be read now. The default asks the
+    ///   system; see ``ProtectedDataAvailability/system``.
+    public init(
+        key: String,
+        suiteName: String? = nil,
+        corruption: CorruptionHandling = .quarantine,
+        protectedData: ProtectedDataAvailability = .system
+    ) {
         self.key = key
         self.suiteName = suiteName
         self.corruption = corruption
+        self.protectedData = protectedData
     }
 
     /// The key that receives undecodable data.
@@ -44,6 +64,15 @@ public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metada
         defaults.set(data, forKey: key)
     }
 
+    /// Whether the stored data holds records this version can't read, such as ones a newer
+    /// version wrote. They aren't among the records ``load()`` returns.
+    func holdsUnreadableRecords() throws(PersistenceError) -> Bool {
+        guard let data = try defaults().data(forKey: key), let stored = try? PersistedEnvelope<Key, Metadata>.decode(data) else {
+            return false
+        }
+        return !stored.preserved.isEmpty
+    }
+
     private func stored(in defaults: UserDefaults) throws(PersistenceError) -> StoredRecords<Key, Metadata> {
         guard let data = defaults.data(forKey: key) else {
             if defaults.object(forKey: key) != nil {
@@ -59,6 +88,11 @@ public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metada
     }
 
     private func defaults() throws(PersistenceError) -> UserDefaults {
+        // Locked defaults read as empty, which must not pass for "nothing stored".
+        guard protectedData.isAvailable else {
+            Log.persistence.error("Stored bookmarks can't be read until the device is unlocked for the first time")
+            throw PersistenceError(.readFailed, underlying: CocoaError(.fileReadNoPermission) as NSError)
+        }
         guard let suiteName else { return .standard }
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             throw PersistenceError(.readFailed)
@@ -72,7 +106,7 @@ public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metada
         error: PersistenceError
     ) throws(PersistenceError) -> StoredRecords<Key, Metadata> {
         guard corruption == .quarantine else { throw error }
-        Log.persistence.error("Stored bookmarks under \(key, privacy: .public) are unreadable; moving them aside")
+        Log.persistence.error("Stored bookmarks under \(key, privacy: .private) are unreadable; moving them aside")
         defaults.set(data ?? defaults.object(forKey: key), forKey: quarantineKey)
         defaults.removeObject(forKey: key)
         return StoredRecords()

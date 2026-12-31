@@ -67,6 +67,9 @@ struct FakeSandboxTests {
 
         init() {
             base.engine.addItem(at: "/doc", isDirectory: false)
+            // Documents the app has open, here and where a test moves one.
+            base.engine.makeAccessibleWithoutGrant("/doc")
+            base.engine.makeAccessibleWithoutGrant("/moved")
         }
 
         @Test func bookmarksOnOneDocumentShareItsKey() throws {

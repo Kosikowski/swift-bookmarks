@@ -92,13 +92,17 @@ public struct SystemBookmarkEngine: FileSystemEngine {
 
     public func namesAreCaseSensitive(at url: URL) -> Bool {
         var components = NormalizedPath(url).components
+        // The walk up to the nearest item that answers stays on the item's volume. Past the
+        // mount point of a volume under `/Volumes`, which the sandbox may hide or which may
+        // not be mounted, the answer would be the boot volume's, for another volume.
+        let mountPointDepth = components.count >= 2 && components[0] == "Volumes" ? 2 : 0
         while true {
             let candidate = URL(filePath: "/" + components.joined(separator: "/"))
             if FileManager.default.fileExists(atPath: candidate.path(percentEncoded: false)) {
                 let values = try? candidate.uncachedResourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
                 return values?.volumeSupportsCaseSensitiveNames ?? true
             }
-            guard !components.isEmpty else { return true }
+            guard components.count > mountPointDepth else { return true }
             components.removeLast()
         }
     }

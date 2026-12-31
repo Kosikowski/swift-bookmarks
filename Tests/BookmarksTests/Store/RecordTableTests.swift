@@ -204,6 +204,71 @@ struct RecordTableTests {
 
     @Suite("Changing records")
     struct Changing {
+        /// An identity is read from an item, so it only stays with a record that still points
+        /// at the same place.
+        @Test func replacingAnItemDropsTheIdentityOfTheItemItReplaced() throws {
+            let identity = FileIdentity(volumeUUID: "V", fileID: 1)
+            var table = Table([RecordTableTests.record("a", identity: identity)])
+
+            let transaction = RecordTableTests.transaction(&table) {
+                $0.replaceItem(
+                    of: "a",
+                    data: BookmarkData(Data("new".utf8)),
+                    kind: .reference,
+                    path: "/new",
+                    identity: nil,
+                    date: RecordTableTests.date,
+                    ordering: .insertion
+                )
+            }
+
+            let record = try #require(transaction.result)
+            #expect(record.fileIdentity == nil)
+            #expect(record.lastKnownPath == "/new")
+        }
+
+        @Test func replacingAnItemTakesTheNewIdentity() throws {
+            let other = FileIdentity(volumeUUID: "V", fileID: 2)
+            var table = Table([RecordTableTests.record("a", identity: FileIdentity(volumeUUID: "V", fileID: 1))])
+
+            let transaction = RecordTableTests.transaction(&table) {
+                $0.replaceItem(
+                    of: "a",
+                    data: BookmarkData(Data("new".utf8)),
+                    kind: .reference,
+                    path: "/a",
+                    identity: other,
+                    date: RecordTableTests.date,
+                    ordering: .insertion
+                )
+            }
+
+            #expect(transaction.result?.fileIdentity == other)
+        }
+
+        @Test func replacingAnItemNeverMovesItsLastUseBackwards() throws {
+            var stored = RecordTableTests.record("a")
+            stored.lastUsedAt = RecordTableTests.date.addingTimeInterval(100)
+            var table = Table([stored])
+
+            func replace(usedAt: Date?) -> Date? {
+                table.replaceItem(
+                    of: "a",
+                    data: BookmarkData(Data("new".utf8)),
+                    kind: .reference,
+                    path: "/a",
+                    identity: nil,
+                    date: RecordTableTests.date,
+                    usedAt: usedAt,
+                    ordering: .insertion
+                )?.lastUsedAt
+            }
+
+            #expect(replace(usedAt: RecordTableTests.date) == RecordTableTests.date.addingTimeInterval(100))
+            #expect(replace(usedAt: nil) == RecordTableTests.date.addingTimeInterval(100))
+            #expect(replace(usedAt: RecordTableTests.date.addingTimeInterval(200)) == RecordTableTests.date.addingTimeInterval(200))
+        }
+
         @Test func replacingAnItemKeepsTheKnownIdentityWhenTheNewOneIsUnknown() throws {
             let identity = FileIdentity(volumeUUID: "V", fileID: 1)
             var table = Table([RecordTableTests.record("a", identity: identity, status: .unavailable(.missing, since: RecordTableTests.date))])
@@ -213,7 +278,7 @@ struct RecordTableTests {
                     of: "a",
                     data: BookmarkData(Data("new".utf8)),
                     kind: .reference,
-                    path: "/new",
+                    path: "/a",
                     identity: nil,
                     date: RecordTableTests.date,
                     ordering: .insertion

@@ -18,6 +18,26 @@ jobs:
       - name: Test
         run: swift test
 
+  # The document picker and everything else behind `canImport(UIKit)` only builds here.
+  test-ios:
+    name: Test (iOS simulator)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: |
+          simulator="$(scripts/first-simulator.sh)"
+          xcodebuild test -scheme swift-bookmarks-Package -destination "platform=iOS Simulator,id=$simulator"
+
+  # A Mac Catalyst app is an iOS app to the compiler and a sandboxed Mac app to the system.
+  test-catalyst:
+    name: Test (Mac Catalyst)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: xcodebuild test -scheme swift-bookmarks-Package -destination 'platform=macOS,variant=Mac Catalyst'
+
   build:
     name: Build (${{ matrix.name }})
     runs-on: macos-26
@@ -29,9 +49,29 @@ jobs:
             destination: generic/platform=iOS
           - name: visionOS
             destination: generic/platform=visionOS
-          - name: Mac Catalyst
-            destination: generic/platform=macOS,variant=Mac Catalyst
     steps:
       - uses: actions/checkout@v4
       - name: Build
         run: xcodebuild build -scheme swift-bookmarks-Package -destination '${{ matrix.destination }}'
+
+  # The Mac app's tests run inside the App Sandbox and put panels on screen, so they are run
+  # on a person's Mac; here an API change mustn't stop either host building.
+  integration-host:
+    name: Build (integration hosts)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the project
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          cd IntegrationHost
+          xcodegen generate
+      - name: Build the Mac app and its tests
+        run: |
+          cd IntegrationHost
+          xcodebuild build-for-testing -scheme BookmarksIntegrationHost -destination 'platform=macOS'
+      - name: Build the iOS app and its tests
+        run: |
+          simulator="$(scripts/first-simulator.sh)"
+          cd IntegrationHost
+          xcodebuild build-for-testing -scheme BookmarksIntegrationHostiOS -destination "platform=iOS Simulator,id=$simulator"
