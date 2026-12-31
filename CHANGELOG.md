@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-Fixes from a full review of the package. Each has regression tests.
+Fixes from a full review of the package, each with regression tests: a crash and several ways a store could lose or mislabel a record, documents saved to the wrong place, pickers that never answered, and a testing fake that was more forgiving than the App Sandbox.
 
 ### Fixed
 
@@ -45,6 +45,19 @@ Fixes from a full review of the package. Each has regression tests.
 - Documentation: bounded buffering policies for `updates()` and `evictions()` drop updates silently; a leased record can be evicted; what `timeout` covers; what the built-in formats keep of fields they don't know.
 - CI runs the tests on the iOS simulator and as a Mac Catalyst build, and builds the integration host's Mac and iOS apps with their tests.
 - The integration host has tests that present the system's file importer, in a sandboxed Mac app and in a new iOS host app, UI tests that cancel and pick in the iOS document picker, and a probe that checked against the App Sandbox that a document the app can't reach can't anchor document-scoped bookmarks. `FakeBookmarkEngine` now fails that case with the system's code, 256.
+
+### Compatibility
+
+Nothing is removed, and every new parameter has a default, so code written for 0.2.1 compiles unchanged. What behaves differently:
+
+- **Tests that use `FakeBookmarkEngine` in a sandboxed environment** now need the access the app would hold. A test that anchors document-scoped bookmarks on a document, replaces a document or reads and writes alias files gives the document or location its access first, with `makeAccessibleWithoutGrant(_:)` or a grant. A lease on a reference or alias bookmark reports `didStartScope == false`.
+- **Record dates are whole seconds.** Dates already stored are unchanged; the JSON format and its schema version are the same, and 0.2.1 reads files 0.3.0 writes.
+- With validators, an item that isn't there fails with `.missing` where it failed with `.refused(.uninspectable)`.
+- `DocumentBookmarks.replaceDocument` fails with `.missing` for a document that is gone, where it created one.
+- A cancelled caller of the store methods listed above, and of `beginAccess(to:)`, gets `.cancelled` where the call went ahead.
+- `bookmarkRegrant` no longer re-grants the earlier key when its key was cleared while the importer was up.
+- On iOS, iPadOS and visionOS, `UserDefaultsPersistence` keeps a small marker file in the app's caches folder, `swift-bookmarks/protected-data-probe`. Pass `protectedData: .always` to do without it.
+- Engines of your own that conform to `ItemReplacing` and rely on the default `replaceItem(at:writing:)` get the missing-document and symbolic-link behaviour above.
 
 ## 0.2.1
 

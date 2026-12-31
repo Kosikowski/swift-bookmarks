@@ -9,7 +9,7 @@ Swift 6.2 or later (Xcode 26), macOS 15 / iOS 18 / visionOS 2 / Mac Catalyst 18.
 ## Installation
 
 ```swift
-.package(url: "https://github.com/Kosikowski/swift-bookmarks.git", from: "0.2.1")
+.package(url: "https://github.com/Kosikowski/swift-bookmarks.git", from: "0.3.0")
 ```
 
 Then add `Bookmarks`, `BookmarksUI` and `BookmarksTesting` to the targets that need them. `BookmarksTesting` belongs in test targets.
