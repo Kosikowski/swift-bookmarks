@@ -13,8 +13,14 @@ extension BookmarkService {
     /// join this access while it lasts, as they join any active scope.
     ///
     /// Fails with ``BookmarkFailure/unsupported(reason:)`` when the grant was already adopted,
-    /// relinquished or used, or is being adopted.
+    /// relinquished or used, or is being adopted, and with ``BookmarkFailure/cancelled`` when
+    /// the calling task is already cancelled. The grant is relinquished then, so it's used up
+    /// either way.
     public func beginAccess(to grant: Grant) async throws(BookmarkError) -> AccessLease {
+        if Task.isCancelled {
+            relinquish(grant)
+            throw BookmarkError(.cancelled)
+        }
         guard grant.takeOver() else { throw Self.grantUnavailable }
         // Asked after the grant is taken over, so a failure can't leave the system's start
         // unbalanced; a volume that doesn't answer counts as case-sensitive, as elsewhere.
@@ -38,11 +44,12 @@ extension BookmarkService {
     ///
     /// ```swift
     /// try await service.withAccess(to: grant) { folder in
-    ///     try package.write(to: folder.appending(path: "Project.braceform"))
+    ///     try package.write(to: folder.appending(path: "Project.plan"))
     /// }
     /// ```
     ///
-    /// The grant is used up whether or not `body` succeeds. See ``beginAccess(to:)``.
+    /// The grant is used up whether or not `body` succeeds, and `body` doesn't run for a task
+    /// that is already cancelled. See ``beginAccess(to:)``.
     nonisolated(nonsending) public func withAccess<T>(
         to grant: Grant,
         _ body: (URL) async throws -> T

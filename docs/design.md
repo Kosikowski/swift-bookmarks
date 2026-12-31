@@ -323,8 +323,8 @@ Built in:
 
 | Backend | Details |
 |---|---|
-| `UserDefaultsPersistence(key:suite:)` | JSON; quarantines undecodable values to `<key>.corrupted` |
-| `JSONFilePersistence(url:)` | atomic writes, `NSFileCoordinator`, `schemaVersion`, `.last-good` copy, `.corrupt-<timestamp>` quarantine |
+| `UserDefaultsPersistence(key:suiteName:)` | JSON; quarantines undecodable values to `<key>.corrupted` |
+| `JSONFilePersistence(fileURL:)` | atomic writes, `NSFileCoordinator`, `schemaVersion`, `.last-good` copy, `.corrupt-<timestamp>` quarantine |
 | `InMemoryPersistence` | tests, previews, screenshot builds |
 
 **Adapters for existing formats.** An app keeps its current format by writing a small `BookmarkPersistence` that maps its stored shape to `BookmarkRecord` and back. Fields the library adds (status, identity, dates) that the old format can't hold start unknown at launch and are learned by resolving; the adapter returns `false` from `storesRecordState`, and the store keeps them in memory for records whose bytes haven't changed, so a write doesn't reset them. This is the compatibility contract: **existing bytes, keys and ids are read and written unchanged.**

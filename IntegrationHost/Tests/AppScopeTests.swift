@@ -95,9 +95,9 @@ struct AppScopeTests {
         let destination = try folder.folder("Save as Project")
 
         try await service.withAccess(to: .reachable(destination)) { url in
-            try Data("project".utf8).write(to: url.appending(path: "Project.braceform"))
+            try Data("project".utf8).write(to: url.appending(path: "Project.plan"))
         }
 
-        #expect(folder.contents(of: destination.appending(path: "Project.braceform")) == "project")
+        #expect(folder.contents(of: destination.appending(path: "Project.plan")) == "project")
     }
 }

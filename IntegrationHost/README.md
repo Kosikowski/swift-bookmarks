@@ -1,6 +1,6 @@
 # Integration host
 
-A sandboxed macOS app that answers the questions unit tests can't: `swift test` runs outside the App Sandbox, so it never sees how the system treats grants, scopes and failures in a real app. The questions are listed in [docs/design.md §11](../docs/design.md).
+A sandboxed macOS app, and a small iOS app, that answer the questions unit tests can't: `swift test` runs outside the App Sandbox, so it never sees how the system treats grants, scopes and failures in a real app. The questions are listed in [docs/design.md §11](../docs/design.md).
 
 ## Sandboxed system tests
 
@@ -17,7 +17,23 @@ xcodebuild test -project BookmarksIntegrationHost.xcodeproj -scheme BookmarksInt
 | Document-scoped bookmarks in the sandbox | Which saves of the anchor keep the bookmarks' key (in-place writes, moves, copies, `replaceItemAt`, `NSDocument`, `DocumentBookmarks.replaceDocument`) and which lose it (a plain atomic write); other anchors; stale targets and their refresh; deleted targets; container targets |
 | App-scoped bookmarks in the sandbox | Deleted items are `.missing`, a store drops and reports them; renamed folders are followed and refreshed; gone-first eviction; path-only records get a bookmark; one use of a grant |
 
+| SwiftUI: several file importers in one view | With the system's open panel: which of two importers on one view present, in each arrangement the library relies on or warns about; that an importer closed from code never presents again |
+| SwiftUI importers in the app | `bookmarkRegrant` and `bookmarkImporter` with the system's open panel: four importers on one view each present; cancelling reports once; a cleared key leaves the panel and reports nothing; the same key presents again, every time |
+
 Xcode gives hosted tests read access to every path (a temporary exception for `/`), so these tests can check what the sandbox does to bookmarks but not whether it denies reads.
+
+The two importer suites put open panels on screen for a moment and cancel them, so run them on a Mac where that's no trouble. Nothing is picked.
+
+## Importer tests on iOS
+
+```sh
+cd IntegrationHost
+xcodegen generate
+xcodebuild test -project BookmarksIntegrationHost.xcodeproj -scheme BookmarksIntegrationHostiOS \
+    -destination "platform=iOS Simulator,id=$(../scripts/first-simulator.sh)"
+```
+
+`BookmarksIntegrationHostiOS` is an empty iOS app that hosts the tests in `iOS/Tests`, because SwiftUI's file importer needs a running app with a window scene. They check the same arrangements of importers with the system's document picker, and that `bookmarkRegrant` presents it. A test can't tap Cancel in the picker, which runs in another process, so what picking and cancelling do is covered by the package's own tests with a stand-in importer (`RegrantImporterHostedTests`).
 
 ## Running the probes
 

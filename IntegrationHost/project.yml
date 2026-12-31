@@ -54,13 +54,62 @@ targets:
       - target: BookmarksIntegrationHost
       - package: Bookmarks
         product: Bookmarks
+      - package: Bookmarks
+        product: BookmarksUI
     settings:
       base:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/BookmarksIntegrationHost.app/Contents/MacOS/BookmarksIntegrationHost
         BUNDLE_LOADER: $(TEST_HOST)
         GENERATE_INFOPLIST_FILE: YES
 
+  # An empty iOS app and tests hosted in it, for SwiftUI's file importer on the simulator.
+  BookmarksIntegrationHostiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - iOS/Sources
+    dependencies:
+      - package: Bookmarks
+        product: Bookmarks
+      - package: Bookmarks
+        product: BookmarksUI
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.swiftbookmarks.BookmarksIntegrationHostiOS
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  BookmarksIntegrationHostiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - iOS/Tests
+    dependencies:
+      - target: BookmarksIntegrationHostiOS
+      - package: Bookmarks
+        product: Bookmarks
+      - package: Bookmarks
+        product: BookmarksUI
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/BookmarksIntegrationHostiOS.app/BookmarksIntegrationHostiOS
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
+  BookmarksIntegrationHostiOS:
+    build:
+      targets:
+        BookmarksIntegrationHostiOS: all
+        BookmarksIntegrationHostiOSTests: [test]
+    test:
+      config: Debug
+      targets:
+        - BookmarksIntegrationHostiOSTests
   BookmarksIntegrationHost:
     build:
       targets:

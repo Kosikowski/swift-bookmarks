@@ -1,4 +1,5 @@
 @testable import Bookmarks
+import BookmarksTesting
 import Foundation
 import Testing
 
@@ -121,6 +122,77 @@ struct FailureClassifierTests {
         let error = NSError(domain: "Wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: inner])
 
         #expect(classifier.classify(error, recorded: nil) == .other(domain: "Wrapper", code: 1))
+    }
+
+    /// Two disks called "Untitled", one unplugged and the other mounted in its place: the
+    /// item isn't gone, and a policy that drops missing items must not drop it.
+    @Suite("Another volume where the item's volume was")
+    struct ReplacedVolume {
+        let recorded = RecordedValues(path: "/Volumes/Untitled/Item", volumePath: "/Volumes/Untitled", volumeName: "Untitled")
+        let identity = FileIdentity(volumeUUID: "ORIGINAL", fileID: 7)
+
+        func classifier(mounted uuid: String?) -> FailureClassifier {
+            FailureClassifier(isVolumeMounted: { $0 == "/Volumes/Untitled" }, volumeUUID: { _ in uuid })
+        }
+
+        @Test(arguments: [CocoaError.Code.fileNoSuchFile, .fileReadNoSuchFile])
+        func isAVolumeThatIsUnavailable(_ code: CocoaError.Code) {
+            let failure = classifier(mounted: "OTHER").classify(CocoaError.error(code), recorded: recorded, identity: identity)
+
+            #expect(failure == .volumeUnavailable(name: "Untitled"))
+        }
+
+        @Test func alsoForPOSIXAndSandboxErrors() {
+            let classifier = FailureClassifier(
+                isVolumeMounted: { $0 == "/Volumes/Untitled" },
+                itemExists: { _ in false },
+                volumeUUID: { _ in "OTHER" }
+            )
+
+            #expect(classifier.classify(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT)), recorded: recorded, identity: identity) == .volumeUnavailable(name: "Untitled"))
+            #expect(classifier.classify(CocoaError.error(.fileReadCorruptFile), recorded: recorded, identity: identity) == .volumeUnavailable(name: "Untitled"))
+        }
+
+        @Test func theSameVolumeMeansTheItemIsMissing() {
+            let failure = classifier(mounted: "ORIGINAL").classify(CocoaError.error(.fileNoSuchFile), recorded: recorded, identity: identity)
+
+            #expect(failure == .missing)
+        }
+
+        @Test func withoutAnIdentityTheMountedVolumeCounts() {
+            let failure = classifier(mounted: "OTHER").classify(CocoaError.error(.fileNoSuchFile), recorded: recorded)
+
+            #expect(failure == .missing)
+        }
+
+        @Test func aVolumeThatDoesNotSayWhichItIsCounts() {
+            let failure = classifier(mounted: nil).classify(CocoaError.error(.fileNoSuchFile), recorded: recorded, identity: identity)
+
+            #expect(failure == .missing)
+        }
+
+        @Test func anUnmountedVolumeIsUnavailableWhateverItsIdentity() {
+            let classifier = FailureClassifier(isVolumeMounted: { _ in false }, volumeUUID: { _ in "ORIGINAL" })
+
+            #expect(classifier.classify(CocoaError.error(.fileNoSuchFile), recorded: recorded, identity: identity) == .volumeUnavailable(name: "Untitled"))
+        }
+
+        @Test func theBootVolumeIsNeverAsked() {
+            let classifier = FailureClassifier(isVolumeMounted: { _ in true }, volumeUUID: { _ in "OTHER" })
+            let recorded = RecordedValues(path: "/Users/me/Gone", volumePath: "/")
+
+            #expect(classifier.classify(CocoaError.error(.fileNoSuchFile), recorded: recorded, identity: identity) == .missing)
+        }
+
+        @Test func theServicesClassifierReadsTheMountedVolumesIdentity() {
+            let engine = Fixtures.engine()
+            engine.mountVolume(at: "/Volumes/Untitled")
+            let classifier = Fixtures.service(engine).classifier
+
+            #expect(classifier.volumeUUID("/Volumes/Untitled") == engine.fileIdentity(of: URL(filePath: "/Volumes/Untitled"))?.volumeUUID)
+            #expect(classifier.volumeUUID("/Volumes/Untitled") != nil)
+            #expect(classifier.classify(CocoaError.error(.fileNoSuchFile), recorded: recorded, identity: identity) == .volumeUnavailable(name: "Untitled"))
+        }
     }
 
     @Test func swiftCocoaErrorsAreClassifiedToo() {

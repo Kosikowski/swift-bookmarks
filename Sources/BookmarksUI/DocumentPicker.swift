@@ -1,4 +1,5 @@
 #if canImport(UIKit) && !os(watchOS) && !os(tvOS)
+import os
 public import UIKit
 public import UniformTypeIdentifiers
 
@@ -14,17 +15,61 @@ public enum DocumentPicker {
     ///
     /// The returned grants don't have access started; adopting them starts it around bookmark
     /// creation.
+    ///
+    /// It also returns an empty array, without presenting, when `presenter` can't present:
+    /// it isn't in a window, or it's presenting something already. UIKit ignores such a
+    /// presentation and never calls back. Cancelling the calling task dismisses the picker
+    /// and returns an empty array, as does dismissing the picker from code.
     public static func choose(_ configuration: PickerConfiguration, from presenter: UIViewController) async -> [Grant] {
+        guard canPresent(from: presenter) else {
+            Logger(subsystem: "swift-bookmarks", category: "ui")
+                .error("The document picker wasn't presented: its presenter isn't in a window, or is presenting already")
+            return []
+        }
+        let presentation = Presentation()
+        let urls = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let result = PickerContinuation(continuation)
+                presentation.result = result
+                // Only UIKit keeps the picker from here on, so when it lets go of one that was
+                // dismissed without a delegate call, the delegate's `deinit` resumes.
+                let picker = makePicker(configuration, result: result)
+                presentation.picker = picker
+                presenter.present(picker, animated: true)
+            }
+        } onCancel: {
+            Task { @MainActor in presentation.cancel() }
+        }
+        return GrantMapping.grants(from: urls, origin: .documentPicker)
+    }
+
+    /// Whether UIKit would present from `presenter`, instead of logging and doing nothing.
+    static func canPresent(from presenter: UIViewController) -> Bool {
+        presenter.viewIfLoaded?.window != nil && presenter.presentedViewController == nil
+    }
+
+    /// A picker for `configuration` whose delegate resumes `result`: with what the user
+    /// picked, or with nothing when they cancel or the picker goes away some other way.
+    static func makePicker(_ configuration: PickerConfiguration, result: PickerContinuation) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: configuration.pickerContentTypes, asCopy: false)
         picker.allowsMultipleSelection = configuration.allowsMultipleSelection
         picker.directoryURL = configuration.directoryURL
-        let urls = await withCheckedContinuation { continuation in
-            let delegate = PickerDelegate(result: PickerContinuation(continuation))
-            picker.delegate = delegate
-            objc_setAssociatedObject(picker, &PickerDelegate.key, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            presenter.present(picker, animated: true)
+        let delegate = PickerDelegate(result: result)
+        picker.delegate = delegate
+        objc_setAssociatedObject(picker, &PickerDelegate.key, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return picker
+    }
+
+    /// The picker on screen and the caller waiting for it, for cancelling from outside.
+    @MainActor
+    final class Presentation {
+        weak var picker: UIDocumentPickerViewController?
+        var result: PickerContinuation?
+
+        func cancel() {
+            picker?.dismiss(animated: true)
+            result?.resume(returning: [])
         }
-        return GrantMapping.grants(from: urls, origin: .documentPicker)
     }
 }
 

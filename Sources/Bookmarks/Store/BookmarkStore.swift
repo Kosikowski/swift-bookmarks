@@ -48,6 +48,9 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     private var isLoaded = false
     private var loading: Task<Result<[Record], PersistenceError>, Never>?
     private let writes = AsyncLock()
+    /// Held from reading the stored paths for validators until the adopted item is saved, so
+    /// two adoptions in this process can't each pass a check the other would have failed.
+    private let adoptions = AsyncLock()
     private var resolutions: [Flight: Resolution] = [:]
     private let observers = Mutex<[UUID: AsyncStream<StoreUpdate<Key, Metadata>>.Continuation]>([:])
     private let evictionObservers = Mutex<[UUID: AsyncStream<StoreEviction<Key, Metadata>>.Continuation]>([:])
@@ -74,7 +77,9 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     ///     ``GrantValidator/covers(_:)`` for a key that names the folder it must cover. They
     ///     run after the policy's validators, on `add` and on `regrant` alike.
     ///   - service: The bookmark service.
-    ///   - now: The clock used for record dates.
+    ///   - now: The clock used for record dates. The store keeps dates in whole seconds,
+    ///     rounding down, which is as fine as the built-in storage formats write them, so a
+    ///     record read back from storage equals the one that was saved.
     public init(
         persistence: some BookmarkPersistence<Key, Metadata>,
         kind: BookmarkKind? = nil,
@@ -88,7 +93,7 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
         self.kind = kind ?? service.defaultKind
         self.policy = policy
         self.validatorsForKey = validatorsForKey
-        self.now = now
+        self.now = { now().roundedDownToWholeSeconds }
         registry = AccessRegistry(engine: service.engine, ledger: service.ledger)
     }
 
@@ -190,7 +195,7 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     /// The key whose item is `url`, matched by file identity first and by path second.
     public func key(matching url: URL) async throws(Failure) -> Key? {
         try await load()
-        let (identity, isCaseSensitive) = await inspect(url)
+        let (identity, isCaseSensitive) = try await inspect(url)
         return table.key(matching: identity, path: NormalizedPath(url, isCaseSensitive: isCaseSensitive))
     }
 
@@ -198,8 +203,11 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     ///
     /// The snapshot and the subscription are taken together, so no change falls between
     /// them. Each call returns a new stream. The default policy buffers every update until
-    /// it's read; pass a bounded policy for subscribers that may stop reading without
-    /// cancelling.
+    /// it's read. A bounded policy keeps memory in check for a subscriber that may stop
+    /// reading without cancelling, but it drops updates silently once its buffer is full,
+    /// and one change to the store can yield several updates in a row, so a subscriber using
+    /// one can't rebuild the records from the stream alone: read ``snapshot`` on each update
+    /// instead.
     public func updates(
         bufferingPolicy: AsyncStream<StoreUpdate<Key, Metadata>>.Continuation.BufferingPolicy = .unbounded
     ) async throws(Failure) -> AsyncStream<StoreUpdate<Key, Metadata>> {
@@ -220,7 +228,10 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     ///
     /// Apps that keep their own data under the store's keys clear it here. Call it before
     /// adding records, such as right after creating the store; each call returns a new
-    /// stream. Records removed with ``forget(_:)`` aren't reported, and records another process
+    /// stream. A record is evicted whether or not it's leased: its leases keep their access
+    /// until they end, so check ``activeKeys`` before clearing data the app still has open.
+    /// Keep the default unbounded policy for that: a bounded one drops evictions
+    /// silently once its buffer is full, and the data of a dropped one is never cleared. Records removed with ``forget(_:)`` aren't reported, and records another process
     /// removed arrive only as ``StoreChange/removed(_:)`` updates.
     public nonisolated func evictions(
         bufferingPolicy: AsyncStream<StoreEviction<Key, Metadata>>.Continuation.BufferingPolicy = .unbounded
@@ -254,21 +265,31 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     }
 
     private func adding(_ grant: Grant, key: Key, metadata: Metadata) async throws(Failure) -> (record: Record, resolved: ResolvedBookmark) {
-        let context = try await prepare(grant, excluding: key)
-        let resolved = try await adopt(grant, for: key, context: context)
-        let record = try await insert(
-            Item(
-                data: resolved.data,
-                kind: kind,
-                location: resolved.handle.path,
-                identity: resolved.fileIdentity,
-                status: .available,
-                lastUsedAt: now()
-            ),
-            key: key,
-            metadata: metadata
-        )
-        return (record, resolved)
+        try await validating(grant, for: key) { () async throws(Failure) in
+            let context = try await prepare(grant, excluding: key)
+            let resolved = try await adopt(grant, for: key, context: context)
+            let record = try await insert(
+                Item(
+                    data: resolved.data,
+                    kind: kind,
+                    location: resolved.handle.path,
+                    identity: resolved.fileIdentity,
+                    status: .available,
+                    lastUsedAt: now()
+                ),
+                key: key,
+                metadata: metadata
+            )
+            return (record, resolved)
+        }
+    }
+
+    /// Runs `body`, which validates `grant` against the stored paths and saves it, one at a
+    /// time when there are validators, so what they saw still holds when the item is saved.
+    /// Items that go in without validators, and other processes, aren't held back.
+    private func validating<T>(_ grant: Grant, for key: Key, _ body: () async throws(Failure) -> T) async throws(Failure) -> T {
+        guard !(policy.validators + validatorsForKey(key)).isEmpty else { return try await body() }
+        return try await adoptions.withLock(body)
     }
 
     /// Stores `url` without a bookmark under `key`, replacing any record for `key`.
@@ -289,7 +310,7 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
         try checkPersistableKind()
         try await load()
         let url = url.standardizedFileURL
-        let (identity, isCaseSensitive) = await inspect(url)
+        let (identity, isCaseSensitive) = try await inspect(url)
         return try await insert(
             Item(
                 data: nil,
@@ -324,15 +345,15 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
             throw .bookmark(BookmarkError(.unsupported(reason: Self.persistedImplicitReason)))
         }
         try await load()
-        let (_, isCaseSensitive) = await inspect(URL(filePath: other.lastKnownPath), identity: false)
+        let (_, isCaseSensitive) = try await inspect(URL(filePath: other.lastKnownPath), identity: false)
         return try await insert(
             Item(
                 data: other.data,
                 kind: copiedKind,
                 location: NormalizedPath(other.lastKnownPath, isCaseSensitive: isCaseSensitive),
                 identity: other.fileIdentity,
-                status: other.status,
-                lastUsedAt: other.lastUsedAt,
+                status: other.status.withWholeSecondDates,
+                lastUsedAt: other.lastUsedAt?.roundedDownToWholeSeconds,
                 isPinned: other.isPinned
             ),
             key: key,
@@ -362,7 +383,8 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
                 }
                 // A path says nothing new about an item the store holds a bookmark for.
                 if item.data == nil, existing.hasBookmark {
-                    _ = table.markUsed(existing.key, at: item.lastUsedAt ?? timestamp, ordering: policy.ordering)
+                    let used = Table.later(item.lastUsedAt ?? timestamp, existing.lastUsedAt) ?? timestamp
+                    _ = table.markUsed(existing.key, at: used, ordering: policy.ordering)
                     return table[existing.key] ?? existing
                 }
                 return table.replaceItem(
@@ -406,19 +428,38 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     /// relinquished whether or not re-granting succeeds.
     @discardableResult
     public func regrant(_ key: Key, with grant: Grant) async throws(Failure) -> Record {
-        let context = try await prepare(grant, excluding: key)
-        guard let existing = table[key] else {
+        try await validating(grant, for: key) { () async throws(Failure) in
+            try await regranting(key, with: grant)
+        }
+    }
+
+    private func regranting(_ key: Key, with grant: Grant) async throws(Failure) -> Record {
+        var context = try await prepare(grant, excluding: key)
+        if table[key] == nil {
+            // Another process may have added the key since this store last read the records.
+            do throws(Failure) {
+                try await reload()
+                context = ValidationContext(existingPaths: table.paths(excluding: key))
+            } catch {
+                service.relinquish(grant)
+                throw error
+            }
+        }
+        guard table[key] != nil else {
             service.relinquish(grant)
             throw .notFound(key)
         }
         let resolved = try await adopt(grant, for: key, context: context)
         let location = resolved.handle.path
-        if policy.requiresSameItemOnRegrant, !Self.isSameItem(resolved, at: location, as: existing) {
-            throw .differentItem(key)
-        }
         let path = location.string
         let timestamp = now()
         return try await mutate { [policy, kind] table throws(Failure) in
+            // Checked against the record as stored now, not as it was before the item was
+            // adopted: the key may have been given another item meanwhile.
+            guard let existing = table[key] else { throw .notFound(key) }
+            if policy.requiresSameItemOnRegrant, !Self.isSameItem(resolved, at: location, as: existing) {
+                throw .differentItem(key)
+            }
             if policy.duplicates != .allow,
                let other = table.duplicate(of: resolved.fileIdentity, path: location, excluding: key) {
                 throw .duplicate(of: other.key)
@@ -480,14 +521,16 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     /// For a record with a bookmark it's a hint for display and re-grant prompts until the
     /// bookmark next resolves, which sets it to where the item really is. For a path-only
     /// record it's where the store looks for the item from now on: its identity is read
-    /// again and its status becomes ``RecordStatus/unknown``. Unless ``StorePolicy/duplicates``
+    /// again and its status becomes ``RecordStatus/unknown``. Passing the path it already has
+    /// does the same when another item is there now, such as after the file was replaced, and
+    /// nothing otherwise. Unless ``StorePolicy/duplicates``
     /// is ``DuplicateHandling/allow``, pointing a path-only record at an item stored under
     /// another key fails with ``BookmarkStoreError/duplicate(of:)``, as re-granting does.
     @discardableResult
     public func updateLastKnownPath(_ key: Key, to url: URL) async throws(Failure) -> Record {
         try await load()
         let url = url.standardizedFileURL
-        let (identity, isCaseSensitive) = await inspect(url)
+        let (identity, isCaseSensitive) = try await inspect(url)
         let location = NormalizedPath(url, isCaseSensitive: isCaseSensitive)
         let path = location.string
         return try await mutate { [policy] table throws(Failure) in
@@ -591,19 +634,27 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     /// An active scope anywhere in the process that contains `url` and grants the access this
     /// store's kind grants is reused first, whichever store or resolved bookmark holds it.
     /// Otherwise the deepest stored item that contains `url` and resolves wins; when none
-    /// resolves, the deepest one's error is thrown. Use ``AccessLease/url(forDescendant:)`` to
+    /// resolves, the deepest one's error is thrown. A stored item that has moved since it was
+    /// last resolved, and no longer contains `url`, is skipped. Use ``AccessLease/url(forDescendant:)`` to
     /// reach `url` through the lease, so files inside a folder share the folder's access.
     public func lease(covering url: URL) async throws(Failure) -> AccessLease? {
         try await load()
         if let access = kind.grantedAccess, let active = service.ledger.lease(covering: url, access: access) {
             return active
         }
-        let (_, isCaseSensitive) = await inspect(url, identity: false)
+        let (_, isCaseSensitive) = try await inspect(url, identity: false)
         let candidates = table.keysContaining(NormalizedPath(url, isCaseSensitive: isCaseSensitive))
         var deepestFailure: Failure?
         for key in candidates {
             do {
-                return try await lease(key)
+                let lease = try await lease(key)
+                // Candidates are chosen by where their items were last seen. One that has
+                // moved resolves to somewhere that no longer contains `url`.
+                guard lease.url(forDescendant: url) != nil else {
+                    lease.end()
+                    continue
+                }
+                return lease
             } catch {
                 if Task.isCancelled || error.bookmarkFailure == .cancelled { throw error }
                 deepestFailure = deepestFailure ?? error
@@ -812,12 +863,21 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
 
     /// The item's identity and whether its volume's names differ by case, assuming they do
     /// when the volume doesn't answer.
-    private func inspect(_ url: URL, identity: Bool = true) async -> (FileIdentity?, Bool) {
+    ///
+    /// A cancelled caller gets ``BookmarkFailure/cancelled`` instead of an answer: "no
+    /// identity" would let it store a duplicate or erase an identity the store knows.
+    private func inspect(_ url: URL, identity: Bool = true) async throws(Failure) -> (FileIdentity?, Bool) {
         let engine = service.engine
-        let inspection = try? await service.executor.run(timeout: service.timeout) {
-            (identity ? engine.fileIdentity(of: url) : nil, engine.namesAreCaseSensitive(at: url))
+        do {
+            return try await service.executor.run(timeout: service.timeout) {
+                (identity ? engine.fileIdentity(of: url) : nil, engine.namesAreCaseSensitive(at: url))
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw .bookmark(BookmarkError(.cancelled))
+            }
+            return (nil, true)
         }
-        return inspection ?? (nil, true)
     }
 
     private func snapshot(_ key: Key) throws(Failure) -> Table.Snapshot {
@@ -883,7 +943,8 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     /// The change runs inside ``BookmarkPersistence/update(_:)`` against what the persistence
     /// holds at that moment, so records another process saved since the last read are kept,
     /// and their changes reach subscribers along with this one. Memory changes only after the
-    /// save succeeds.
+    /// save succeeds. When `body` throws, nothing is saved, and memory takes the records as
+    /// they are stored, so the error describes the records the store goes on to report.
     @discardableResult
     private func mutate<T: Sendable>(
         _ body: @escaping @Sendable (inout Table) throws(Failure) -> T
@@ -897,34 +958,34 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
             // Published before the lock is released, so subscribers see changes in the order
             // they were saved.
             publish(changes)
-            return result
+            return try result.get()
         }
     }
 
     private func applyToStored<T: Sendable>(
         _ base: Table,
         _ body: @escaping @Sendable (inout Table) throws(Failure) -> T
-    ) async throws(Failure) -> (T, Table) {
+    ) async throws(Failure) -> (Result<T, Failure>, Table) {
         let persistence = persistence
         let keepsKnownState = !persistence.storesRecordState
-        let outcome: Result<(T, Table), Failure>
         do {
-            outcome = try await persistenceExecutor.perform { () throws(PersistenceError) -> Result<(T, Table), Failure> in
-                var outcome: Result<(T, Table), Failure>?
+            return try await persistenceExecutor.perform { () throws(PersistenceError) -> (Result<T, Failure>, Table) in
+                var outcome: (Result<T, Failure>, Table)?
                 try persistence.update { stored in
                     var draft = base
                     draft.replaceAll(with: stored, keepingKnownState: keepsKnownState)
+                    let asStored = draft
                     // What is stored, as far as this store knows it. Where the persistence
                     // can't hold state, that includes the state kept in memory, so a change
                     // that leaves the records as they were saves nothing.
                     let current = keepsKnownState ? draft.orderedRecords : stored
                     do throws(Failure) {
                         let result = try body(&draft)
-                        outcome = .success((result, draft))
+                        outcome = (.success(result), draft)
                         let records = draft.orderedRecords
                         return records.elementsEqual(current, by: Table.sameRecord) ? nil : records
                     } catch {
-                        outcome = .failure(error)
+                        outcome = (.failure(error), asStored)
                         return nil
                     }
                 }
@@ -936,7 +997,6 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
         } catch {
             throw .persistence(error)
         }
-        return try outcome.get()
     }
 
     /// Publishes the table as it is now: the snapshot first, then the changes and evictions.
@@ -1036,6 +1096,21 @@ extension BookmarkService {
             }
             throw BookmarkError(failure, lastKnownPath: path, underlying: error.underlying)
         }
+    }
+}
+
+extension Date {
+    /// The date without its fraction of a second, which the built-in storage formats don't
+    /// write: a date that kept it would differ from itself once saved and read back.
+    var roundedDownToWholeSeconds: Date {
+        Date(timeIntervalSinceReferenceDate: timeIntervalSinceReferenceDate.rounded(.down))
+    }
+}
+
+extension RecordStatus {
+    var withWholeSecondDates: RecordStatus {
+        guard case .unavailable(let failure, let since) = self else { return self }
+        return .unavailable(failure, since: since.roundedDownToWholeSeconds)
     }
 }
 

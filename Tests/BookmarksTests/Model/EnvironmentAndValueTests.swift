@@ -33,6 +33,19 @@ struct SandboxEnvironmentTests {
         #expect(!SandboxEnvironment.current.isSandboxed)
     }
 
+    #endif
+
+    // Mac Catalyst apps are sandboxed like Mac apps, so they need the real home too. Before,
+    // only `os(macOS)` builds asked the password database, and a Catalyst app got its
+    // container. These build and run for both.
+    #if os(macOS) || targetEnvironment(macCatalyst)
+    @Test func realHomeComesFromThePasswordDatabase() throws {
+        let fromPasswordDatabase = try #require(SandboxEnvironment.passwordHomeDirectory(of: getuid()))
+
+        #expect(SandboxEnvironment.realHomeDirectory == URL(filePath: fromPasswordDatabase, directoryHint: .isDirectory))
+        #expect(ValidationContext().homeDirectory == SandboxEnvironment.realHomeDirectory)
+    }
+
     @Test func passwordDatabaseGivesTheHomeOfKnownUsersOnly() {
         #expect(SandboxEnvironment.passwordHomeDirectory(of: getuid()) == NSHomeDirectoryForUser(NSUserName()))
         #expect(SandboxEnvironment.passwordHomeDirectory(of: 4_000_000) == nil)

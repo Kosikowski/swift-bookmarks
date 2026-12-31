@@ -1,6 +1,7 @@
 @testable import Bookmarks
 import BookmarksTesting
 import Foundation
+import Synchronization
 import Testing
 
 @Suite("AccessRegistry")
@@ -186,6 +187,59 @@ struct AccessRegistryTests {
         #expect(engine.unbalancedStops.isEmpty)
     }
 
+    @Test func endAllStopsDetachedLeases() {
+        let url = issue("/A")
+        let old = lease("a", url)
+        registry.detach("a")
+        let fresh = lease("a", url)
+        #expect(registry.startedScopeCount == 2)
+
+        registry.endAll()
+
+        #expect(!old.isActive && !fresh.isActive)
+        #expect(registry.startedScopeCount == 0)
+        #expect(engine.isBalanced)
+        old.end()
+        fresh.end()
+        #expect(engine.calls.stops == 2)
+        #expect(engine.unbalancedStops.isEmpty)
+    }
+
+    @Test func detachedScopesAreCountedUntilTheirLeasesEnd() {
+        let old = lease("a", issue("/A"))
+
+        registry.detach("a")
+
+        #expect(registry.activeKeys.isEmpty)
+        #expect(registry.startedScopeCount == 1)
+        old.end()
+        #expect(registry.startedScopeCount == 0)
+        registry.endAll()
+        #expect(engine.calls.stops == 1)
+    }
+
+    @Test func detachingAnIdleOrUnknownKeyKeepsNothing() {
+        let url = issue("/A")
+        lease("a", url).end()
+
+        registry.detach("a")
+        registry.detach("missing")
+        registry.endAll()
+
+        #expect(registry.startedScopeCount == 0)
+        #expect(engine.calls.stops == 1)
+        #expect(engine.isBalanced)
+    }
+
+    @Test func detachedItemsDoNotCoverNewLeases() {
+        let old = lease("a", issue("/A"))
+        registry.detach("a")
+
+        #expect(registry.lease(covering: URL(filePath: "/A/file")) == nil)
+        #expect(registry.activeLease(for: "a") == nil)
+        old.end()
+    }
+
     @Test func countsStartedScopes() {
         let a = lease("a", issue("/A"))
         engine.refuseAccess(to: "/B")
@@ -278,6 +332,53 @@ struct AccessRegistryTests {
 
         #expect(engine.isBalanced)
         #expect(registry.activeKeys.isEmpty)
+    }
+
+    /// A covering lease that turns out to be an item's last must not end while the registry's
+    /// lock is held: ending it calls back into the registry, which would lock again. Real
+    /// threads in tight loops, because the window is a few instructions wide.
+    @Test(.timeLimit(.minutes(2)))
+    func coveringLeasesRaceWithTheLastLeaseEnding() async {
+        let url = issue("/Folder")
+        let target = URL(filePath: "/Folder/file")
+        let registry = registry
+        let isDone = Atomic(false)
+
+        await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+            let holder = Thread {
+                while !isDone.load(ordering: .relaxed) {
+                    let lease = registry.lease(for: "folder", url: url)
+                    for _ in 0..<Int.random(in: 0..<200) { _ = lease.isActive }
+                    lease.end()
+                }
+                finished.resume()
+            }
+            let coverer = Thread {
+                for _ in 0..<150_000 {
+                    registry.lease(covering: target)?.end()
+                }
+                isDone.store(true, ordering: .relaxed)
+            }
+            holder.start()
+            coverer.start()
+        }
+
+        #expect(engine.isBalanced)
+        #expect(registry.activeKeys.isEmpty)
+        #expect(registry.startedScopeCount == 0)
+    }
+
+    @Test func aCoveringLeaseSkipsAnItemThatWentIdle() {
+        let outer = lease("outer", issue("/Folder"))
+        let inner = lease("inner", issue("/Folder/Sub"))
+        inner.end()
+
+        let covering = registry.lease(covering: URL(filePath: "/Folder/Sub/file"))
+
+        #expect(covering?.url.path == "/Folder")
+        covering?.end()
+        outer.end()
+        #expect(engine.isBalanced)
     }
 
     @Test(.timeLimit(.minutes(1)))

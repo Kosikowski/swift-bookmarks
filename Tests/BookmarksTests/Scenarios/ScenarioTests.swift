@@ -1,6 +1,7 @@
 @testable import Bookmarks
 import BookmarksTesting
 import Foundation
+import Synchronization
 import Testing
 
 @Suite("DocumentBookmarks")
@@ -12,6 +13,8 @@ struct DocumentBookmarksTests {
 
     init() {
         engine.addItem(at: "/Users/me/Report.pages", isDirectory: false)
+        // The app has the document open, so it holds access to it.
+        engine.makeAccessibleWithoutGrant("/Users/me/Report.pages")
         engine.addItem(at: "/Users/me/Images/chart.png", isDirectory: false)
     }
 
@@ -99,6 +102,7 @@ struct DocumentBookmarksTests {
     @Test func resolvingAgainstAnotherDocumentFails() async throws {
         let data = try await documents.create(for: engine.grant("/Users/me/Images/chart.png", origin: .openPanel))
         engine.addItem(at: "/Users/me/Other.pages", isDirectory: false)
+        engine.makeAccessibleWithoutGrant("/Users/me/Other.pages")
         engine.addItem(at: "/Users/me/Images/photo.png", isDirectory: false)
         let other = Fixtures.service(engine).documents(anchoredOn: URL(filePath: "/Users/me/Other.pages"))
 
@@ -254,6 +258,7 @@ struct AliasFilesTests {
 
     @Test func aliasesFollowMoves() async throws {
         engine.addItem(at: "/Users/me/Target")
+        engine.makeAccessibleWithoutGrant("/Users/me/Alias")
         try await aliases.write(aliasTo: engine.grant("/Users/me/Target", origin: .fileImporter), at: URL(filePath: "/Users/me/Alias"))
         engine.moveItem(from: "/Users/me/Target", to: "/Users/me/Moved")
 
@@ -265,6 +270,7 @@ struct AliasFilesTests {
 
     @Test func readsTheStoredBytes() async throws {
         engine.addItem(at: "/Users/me/Target")
+        engine.makeAccessibleWithoutGrant("/Users/me/Alias")
         try await aliases.write(aliasTo: engine.grant("/Users/me/Target", origin: .fileImporter), at: URL(filePath: "/Users/me/Alias"))
 
         let data = try await aliases.data(inAliasAt: URL(filePath: "/Users/me/Alias"))
@@ -377,16 +383,82 @@ struct VolumeEventsTests {
         #expect(harness.persistence.loadCount == 1)
     }
 
-    @Test func stopsObservingWhenTheConsumerStops() async {
-        let center = NotificationCenter()
+    /// Counts observers, since a notification center doesn't say who is still registered.
+    final class CountingCenter: NotificationCenter, @unchecked Sendable {
+        private let counts = Mutex((added: 0, removed: 0))
+
+        var added: Int { counts.withLock { $0.added } }
+        var removed: Int { counts.withLock { $0.removed } }
+
+        override func addObserver(
+            forName name: NSNotification.Name?,
+            object: Any?,
+            queue: OperationQueue?,
+            using block: @escaping @Sendable (Notification) -> Void
+        ) -> any NSObjectProtocol {
+            counts.withLock { $0.added += 1 }
+            return super.addObserver(forName: name, object: object, queue: queue, using: block)
+        }
+
+        override func removeObserver(_ observer: Any) {
+            counts.withLock { $0.removed += 1 }
+            super.removeObserver(observer)
+        }
+    }
+
+    func post(_ name: Notification.Name, _ volume: URL?, to center: NotificationCenter) {
+        center.post(name: name, object: nil, userInfo: volume.map { [NSWorkspace.volumeURLUserInfoKey: $0] })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func stopsObservingWhenTheConsumerStops() async {
+        let center = CountingCenter()
         let volume = URL(filePath: "/Volumes/Backup")
         do {
             let stream = VolumeEvents.stream(notificationCenter: center)
-            center.post(name: NSWorkspace.didMountNotification, object: nil, userInfo: [NSWorkspace.volumeURLUserInfoKey: volume])
+            #expect(center.added == 2, "one observer for mounts, one for unmounts")
+            post(NSWorkspace.didMountNotification, volume, to: center)
             for await _ in stream { break }
         }
 
-        center.post(name: NSWorkspace.didMountNotification, object: nil, userInfo: [NSWorkspace.volumeURLUserInfoKey: volume])
+        while center.removed < 2 { await Task.yield() }
+        #expect(center.removed == center.added)
+        // Posting to a center nobody observes any more reaches no one and breaks nothing.
+        post(NSWorkspace.didMountNotification, volume, to: center)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func stopsObservingWhenTheConsumingTaskIsCancelled() async {
+        let center = CountingCenter()
+        let stream = VolumeEvents.stream(notificationCenter: center)
+        let consumer = Task {
+            for await _ in stream {}
+        }
+
+        consumer.cancel()
+        await consumer.value
+
+        while center.removed < 2 { await Task.yield() }
+        #expect(center.removed == center.added)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func reportsMountsAndUnmountsAndIgnoresNotificationsWithoutAVolume() async {
+        let center = CountingCenter()
+        let volume = URL(filePath: "/Volumes/Backup")
+        let stream = VolumeEvents.stream(notificationCenter: center)
+
+        post(NSWorkspace.didMountNotification, nil, to: center)
+        post(NSWorkspace.didMountNotification, volume, to: center)
+        post(NSWorkspace.didUnmountNotification, volume, to: center)
+        var events: [VolumeEvent] = []
+        for await event in stream {
+            events.append(event)
+            if events.count == 2 { break }
+        }
+
+        #expect(events == [.mounted(volume), .unmounted(volume)])
+        #expect(events.map(\.volumeURL) == [volume, volume])
     }
 }
 #endif

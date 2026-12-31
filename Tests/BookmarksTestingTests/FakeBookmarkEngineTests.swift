@@ -350,6 +350,7 @@ struct FakeBookmarkEngineTests {
         @Test func onlyAliasBookmarksCanBeWritten() throws {
             let plain = try base.bookmark("/f", options: [])
             let alias = try base.bookmark("/g", options: [.suitableForBookmarkFile])
+            base.engine.makeAccessibleWithoutGrant("/alias")
 
             #expect(throws: CocoaError.self) { try base.engine.writeAliasFile(plain, to: URL(filePath: "/alias")) }
             try base.engine.writeAliasFile(alias, to: URL(filePath: "/alias"))

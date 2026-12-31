@@ -13,9 +13,16 @@ enum Fixtures {
         FakeBookmarkEngine(environment: environment)
     }
 
-    /// A service with its own ledger, so tests running in parallel don't see each other's scopes.
+    /// A service with its own ledger, so tests running in parallel don't see each other's
+    /// scopes, and its own executor, so a test that holds calls at a gate can't use up the
+    /// threads another test needs to open its own.
     static func service(_ engine: FakeBookmarkEngine, timeout: Duration? = nil) -> BookmarkService {
-        BookmarkService(engine: engine, executor: executor, timeout: timeout, ledger: ScopeLedger())
+        BookmarkService(
+            engine: engine,
+            executor: BlockingExecutor(label: "tests.blocking.service", width: 8),
+            timeout: timeout,
+            ledger: ScopeLedger()
+        )
     }
 
     static func adoptFolder(

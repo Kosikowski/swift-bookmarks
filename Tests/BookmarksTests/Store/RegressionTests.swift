@@ -9,6 +9,8 @@ struct RegressionTests {
     @Test func documentBookmarksBalancePanelGrants() async throws {
         let engine = Fixtures.engine()
         engine.addItem(at: "/Users/me/Report.pages", isDirectory: false)
+        // The app has the document open, so it holds access to it.
+        engine.makeAccessibleWithoutGrant("/Users/me/Report.pages")
         engine.addItem(at: "/Users/me/chart.png", isDirectory: false)
         let documents = Fixtures.service(engine).documents(anchoredOn: URL(filePath: "/Users/me/Report.pages"))
 
@@ -20,6 +22,8 @@ struct RegressionTests {
     @Test func documentBookmarksBalanceRefusedGrants() async {
         let engine = Fixtures.engine()
         engine.addItem(at: "/Users/me/Report.pages", isDirectory: false)
+        // The app has the document open, so it holds access to it.
+        engine.makeAccessibleWithoutGrant("/Users/me/Report.pages")
         engine.addItem(at: "/Users/me/Folder")
         let documents = Fixtures.service(engine).documents(anchoredOn: URL(filePath: "/Users/me/Report.pages"))
 

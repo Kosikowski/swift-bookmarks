@@ -44,13 +44,14 @@ public final class ScopeLedger: Sendable {
     /// A new lease on the deepest active scope that contains `url` and grants `access`, or
     /// `nil` when none does.
     ///
-    /// Scopes from bookmarks that carry no access, such as reference bookmarks, never match.
+    /// Scopes from bookmarks that carry no access, such as reference bookmarks, never match,
+    /// and neither does a scope whose start the App Sandbox refused.
     public func lease(covering url: URL, access: AccessMode = .readWrite) -> AccessLease? {
         let target = NormalizedPath(url)
         let candidates = entries.withLock { entries in
             entries.values
                 .map(\.handle)
-                .filter { $0.access.map { $0.satisfies(access) } ?? false && $0.path.contains(target) }
+                .filter { $0.access.map { $0.satisfies(access) } ?? false && $0.path.contains(target) && $0.coversItsContents }
                 .sorted { $0.path.components.count > $1.path.components.count }
         }
         // Handles are acquired outside the ledger's lock: a handle calls the ledger while it

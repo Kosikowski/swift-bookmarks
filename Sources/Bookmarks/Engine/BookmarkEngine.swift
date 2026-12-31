@@ -149,7 +149,10 @@ public protocol AliasFileAccessing: Sendable {
 ///
 /// The default implementation writes the replacement into a temporary folder on the item's
 /// volume and swaps it in with `FileManager.replaceItemAt(_:withItemAt:)`, which keeps the
-/// item's extended attributes. Engines that don't touch real files, such as the fake one in
+/// item's extended attributes. It replaces the file a symbolic link points to, leaving the
+/// link, and fails with `CocoaError.fileNoSuchFile` when there is no item to replace, such as
+/// after the user moved or deleted it: creating one there would report a save that the item
+/// the user still has never received. Engines that don't touch real files, such as the fake one in
 /// tests, override it.
 public protocol ItemReplacing: Sendable {
     /// Replaces the item at `url` with a file that `write` writes to the URL it's given,
@@ -160,11 +163,16 @@ public protocol ItemReplacing: Sendable {
 
 extension ItemReplacing {
     public func replaceItem(at url: URL, writing write: (URL) throws -> Void) throws {
-        let folder = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        // `replaceItemAt` refuses a symbolic link, and creates the item when there is none.
+        let target = url.resolvingSymlinksInPath()
+        guard FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: target.path(percentEncoded: false)])
+        }
+        let folder = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let replacement = folder.appending(path: url.lastPathComponent)
+        let replacement = folder.appending(path: target.lastPathComponent)
         try write(replacement)
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: replacement)
+        _ = try FileManager.default.replaceItemAt(target, withItemAt: replacement)
     }
 }
 

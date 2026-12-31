@@ -56,9 +56,9 @@ struct RegrantTests {
         }
 
         @Test func asksThePathOfAPathOnlyRecord() async throws {
-            base.engine.addItem(at: "/Users/me/Folder.bundle")
+            base.engine.addItem(at: "/Users/me/Folder.v2")
             base.engine.addItem(at: "/Users/me/README", isDirectory: false)
-            try await base.store.add(pathOnly: URL(filePath: "/Users/me/Folder.bundle"), key: "folder")
+            try await base.store.add(pathOnly: URL(filePath: "/Users/me/Folder.v2"), key: "folder")
             try await base.store.add(pathOnly: URL(filePath: "/Users/me/README"), key: "file")
             try await base.store.add(pathOnly: URL(filePath: "/Users/me/Gone.md"), key: "gone")
 
@@ -69,6 +69,25 @@ struct RegrantTests {
             #expect(folder.allowsFolders, "the item says, not its extension")
             #expect(file.allowsFiles)
             #expect(gone.allowsFiles)
+        }
+
+        @Test func offersAStoredPackageAsAFile() async throws {
+            try await base.add("a", "/Users/me/Notes.rtfd")
+
+            let configuration = try await base.store.regrantConfiguration(for: "a")
+
+            #expect(!configuration.allowsFolders)
+            #expect(configuration.allowedContentTypes.contains(.rtfd))
+        }
+
+        @Test func offersAPathOnlyPackageAsAFile() async throws {
+            base.engine.addItem(at: "/Users/me/Notes.rtfd")
+            try await base.store.add(pathOnly: URL(filePath: "/Users/me/Notes.rtfd"), key: "a")
+
+            let configuration = try await base.store.regrantConfiguration(for: "a")
+
+            #expect(!configuration.allowsFolders)
+            #expect(configuration.allowsFiles)
         }
 
         @Test func unknownKeysFail() async {
@@ -173,7 +192,7 @@ struct RegrantTests {
             let session = RegrantSession<String, NoMetadata>()
             _ = await session.prepare("a", in: base.store, options: options)
 
-            let outcome = session.end()
+            let outcome = try #require(session.end())
 
             #expect(try outcome.get() == nil)
             #expect(!session.isPresenting)
@@ -185,7 +204,7 @@ struct RegrantTests {
             let outcome = session.end(failing: CocoaError(.fileReadNoPermission))
 
             guard case .failure(.bookmark(let error)) = outcome else {
-                Issue.record("Expected a bookmark error, got \(outcome)")
+                Issue.record("Expected a bookmark error, got \(String(describing: outcome))")
                 return
             }
             #expect(error.failure == .other(domain: NSCocoaErrorDomain, code: CocoaError.fileReadNoPermission.rawValue))
@@ -230,6 +249,141 @@ struct RegrantTests {
             #expect(outcome == nil)
             #expect(grant.isConsumed)
             #expect(base.engine.isBalanced)
+        }
+
+        /// SwiftUI can't close an importer from code without breaking it, so a cleared key
+        /// leaves the importer up and drops what it reports.
+        @Test func clearingTheKeyWithdrawsTheImporterWithoutClosingIt() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+            #expect(session.isPresenting)
+
+            let outcome = await session.begin(nil, in: base.store, options: options)
+
+            #expect(outcome == nil)
+            #expect(session.isPresenting, "the binding is never set to false from code")
+            #expect(session.isWithdrawn)
+            #expect(session.outcomeIfAbandoned() == nil, "the caller gave up, so there's nothing to report")
+        }
+
+        @Test func aPickFromAWithdrawnImporterIsGivenUp() async throws {
+            let original = try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+            _ = await session.begin(nil, in: base.store, options: options)
+            let grant = base.grant("/Users/me/New")
+
+            // SwiftUI dismisses, then reports; the modifier's key, the fallback, may be set again.
+            session.isPresenting = false
+            let outcome = await session.picked([grant], fallback: "a", in: base.store)
+
+            #expect(outcome == nil)
+            #expect(grant.isConsumed)
+            #expect(try await base.store.record("a") == original)
+            #expect(!session.isWithdrawn && !session.isPresenting)
+        }
+
+        @Test func cancellingAWithdrawnImporterReportsNothing() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+            _ = await session.begin(nil, in: base.store, options: options)
+
+            session.isPresenting = false
+
+            #expect(session.end() == nil)
+            #expect(!session.isWithdrawn)
+            #expect(session.outcomeIfAbandoned() == nil)
+        }
+
+        @Test func aFailureOfAWithdrawnImporterReportsNothing() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+            _ = await session.begin(nil, in: base.store, options: options)
+
+            #expect(session.end(failing: CocoaError(.fileReadNoPermission)) == nil)
+        }
+
+        @Test func settingAKeyAgainTakesAWithdrawnImporterBack() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+            _ = await session.begin(nil, in: base.store, options: options)
+
+            _ = await session.begin("a", in: base.store, options: options)
+            #expect(!session.isWithdrawn)
+            // SwiftUI dismisses, then reports, and the modifier passes its key along.
+            session.isPresenting = false
+            let outcome = await session.picked([base.grant("/Users/me/New")], fallback: "a", in: base.store)
+
+            #expect(try outcome?.get()?.lastKnownPath == "/Users/me/New")
+        }
+
+        @Test func aKeyWithoutARecordWithdrawsAnImporterThatIsUp() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+
+            let outcome = await session.begin("missing", in: base.store, options: options)
+
+            guard case .failure(.notFound("missing")) = outcome else {
+                Issue.record("Expected notFound, got \(String(describing: outcome))")
+                return
+            }
+            #expect(session.isPresenting, "not closed from code")
+            #expect(session.isWithdrawn)
+            #expect(session.end() == nil)
+        }
+
+        @Test func clearingTheKeyWithNothingPresentedWithdrawsNothing() async throws {
+            let session = RegrantSession<String, NoMetadata>()
+
+            _ = await session.begin(nil, in: base.store, options: options)
+
+            #expect(!session.isWithdrawn)
+            #expect(try session.end()?.get() == nil, "a later cancellation is reported as usual")
+        }
+
+        @Test func anImporterThatGoesAwayWithoutReportingCountsAsCancelled() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+            _ = await session.begin("a", in: base.store, options: options)
+            #expect(session.outcomeIfAbandoned() == nil, "still presented")
+
+            session.isPresenting = false
+
+            #expect(try session.outcomeIfAbandoned()?.get() == nil)
+            #expect(session.outcomeIfAbandoned() == nil, "reported once")
+        }
+
+        @Test func anImporterThatReportedIsNotAbandoned() async throws {
+            try await base.add("a", "/Users/me/A")
+            let session = RegrantSession<String, NoMetadata>()
+
+            _ = await session.begin("a", in: base.store, options: options)
+            session.isPresenting = false
+            session.didReport()
+            #expect(session.outcomeIfAbandoned() == nil)
+
+            _ = await session.begin("a", in: base.store, options: options)
+            session.isPresenting = false
+            _ = session.end()
+            #expect(session.outcomeIfAbandoned() == nil)
+
+            _ = await session.begin("a", in: base.store, options: options)
+            session.isPresenting = false
+            _ = await session.picked([base.grant("/Users/me/New")], fallback: "a", in: base.store)
+            #expect(session.outcomeIfAbandoned() == nil)
+        }
+
+        @Test func aSessionThatNeverPresentedIsNotAbandoned() async {
+            let session = RegrantSession<String, NoMetadata>()
+
+            _ = await session.begin("missing", in: base.store, options: options)
+
+            #expect(session.outcomeIfAbandoned() == nil)
         }
 
         @Test func dismissingClearsThePresentation() async throws {

@@ -11,7 +11,10 @@ public struct BookmarkService: Sendable {
     public let engine: any FileSystemEngine
     /// The executor that runs blocking system calls.
     public let executor: BlockingExecutor
-    /// How long to wait for a single system call. `nil` waits indefinitely.
+    /// How long a caller waits for a system call, counted from when the call is handed to
+    /// ``executor``, so it includes the time the call spends queued behind others. With calls
+    /// that hang on a slow volume filling the executor, a call that would have succeeded can
+    /// fail with ``BookmarkFailure/timedOut`` without having started. `nil` waits indefinitely.
     public var timeout: Duration?
 
     /// The default ``timeout``: long enough for a slow volume, short enough that a hung one
@@ -167,7 +170,14 @@ extension BookmarkService {
 
         func check(_ url: URL, inspector: any ItemInspecting) throws(BookmarkError) {
             guard let info = inspector.itemInfo(at: url) else {
-                throw BookmarkError(.refused(.uninspectable(path: url.path(percentEncoded: false))))
+                let path = url.path(percentEncoded: false)
+                // Nothing there, such as a save panel's file that isn't written yet, fails as
+                // it does without validators. Only an item that is there, or may be, and
+                // can't be described is refused.
+                if inspector.itemExists(atPath: path) == false {
+                    throw BookmarkError(.missing, lastKnownPath: path)
+                }
+                throw BookmarkError(.refused(.uninspectable(path: path)))
             }
             for validator in validators {
                 if let refusal = validator.refusal(for: info, at: url, in: context) {
@@ -187,7 +197,8 @@ extension BookmarkService {
         return FailureClassifier(
             isVolumeMounted: { engine.isVolumeMounted(atPath: $0) },
             itemExists: { engine.itemExists(atPath: $0) },
-            identityExists: { engine.itemExists(withIdentity: $0) }
+            identityExists: { engine.itemExists(withIdentity: $0) },
+            volumeUUID: { engine.fileIdentity(of: URL(filePath: $0, directoryHint: .isDirectory))?.volumeUUID }
         )
     }
 

@@ -283,6 +283,30 @@ struct SystemEngineTests {
             #expect(try #require(engine.itemInfo(at: folder)).namesAreCaseSensitive == expected)
         }
 
+        /// The sandbox can hide an external volume's items until access starts, and a volume
+        /// can be unplugged. Either way the boot volume's answer would be another volume's.
+        @Test func aVolumeThatDoesNotAnswerCountsAsCaseSensitive() throws {
+            let nowhere = URL(filePath: "/Volumes/swift-bookmarks-no-such-volume-\(UUID().uuidString)")
+
+            #expect(engine.namesAreCaseSensitive(at: nowhere))
+            #expect(engine.namesAreCaseSensitive(at: nowhere.appending(path: "Folder/File.txt")))
+        }
+
+        @Test func aMissingItemOnTheBootVolumeTakesTheBootVolumesAnswer() throws {
+            let root = try URL(filePath: "/").resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            let expected = try #require(root.volumeSupportsCaseSensitiveNames as Bool?)
+
+            #expect(engine.namesAreCaseSensitive(at: URL(filePath: "/swift-bookmarks-no-such-folder-\(UUID().uuidString)/File.txt")) == expected)
+            #expect(engine.namesAreCaseSensitive(at: URL(filePath: "/")) == expected)
+        }
+
+        @Test func volumesItselfBelongsToTheBootVolume() throws {
+            let root = try URL(filePath: "/").resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            let expected = try #require(root.volumeSupportsCaseSensitiveNames as Bool?)
+
+            #expect(engine.namesAreCaseSensitive(at: URL(filePath: "/Volumes")) == expected)
+        }
+
         @Test func onlyVolumeRootsAreMountedVolumes() throws {
             defer { sandbox.remove() }
             let folder = try sandbox.makeDirectory("Folder")

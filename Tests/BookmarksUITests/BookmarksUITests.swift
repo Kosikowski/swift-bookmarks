@@ -74,6 +74,94 @@ struct RegrantConfigurationTests {
     }
 }
 
+/// A package is a directory on disk that pickers treat as a file, so a picker that offers
+/// folders only can't select it.
+@Suite("RegrantConfiguration: packages")
+struct RegrantPackageTests {
+    typealias Offer = RegrantConfiguration.Offer
+
+    func record(_ path: String) -> BookmarkRecord<String, NoMetadata> {
+        BookmarkRecord(key: "k", data: BookmarkData(Data()), kind: .appScoped(.readWrite), lastKnownPath: path, createdAt: Date(), metadata: NoMetadata())
+    }
+
+    @Test(arguments: ["/Users/me/Notes.rtfd", "/Applications/Thing.app"])
+    func aRecordedPackageIsOfferedAsAFile(_ path: String) throws {
+        let configuration = RegrantConfiguration.make(for: record(path), recorded: RecordedValues(isDirectory: true))
+        let own = try #require(RegrantConfiguration.Offer.systemType(for: URL(filePath: path).pathExtension))
+
+        #expect(own.conforms(to: .package))
+        #expect(!configuration.allowsFolders)
+        #expect(configuration.allowsFiles)
+        #expect(configuration.allowedContentTypes == [.item, own])
+        #expect(configuration.pickerContentTypes.contains(own))
+        #expect(!configuration.pickerContentTypes.contains(.folder))
+    }
+
+    @Test func aPackagesOwnTypeJoinsNarrowerFileTypes() {
+        let configuration = RegrantConfiguration.make(for: record("/Users/me/Notes.rtfd"), recorded: RecordedValues(isDirectory: true), fileTypes: [.plainText])
+
+        #expect(configuration.allowedContentTypes == [.plainText, .rtfd])
+    }
+
+    @Test func aPackagesOwnTypeIsNotListedTwice() {
+        let configuration = RegrantConfiguration.make(for: record("/Users/me/Notes.rtfd"), recorded: RecordedValues(isDirectory: true), fileTypes: [.rtfd])
+
+        #expect(configuration.allowedContentTypes == [.rtfd])
+    }
+
+    @Test func aFolderWithoutAnExtensionIsStillAFolder() {
+        let offer = Offer(isDirectory: true, pathExtension: "", fileTypes: [.item])
+
+        #expect(offer == Offer(allowsFolders: true, contentTypes: []))
+    }
+
+    @Test func aFolderWhoseExtensionNamesAFileTypeIsStillAFolder() {
+        // A folder called "Archive.txt" is a folder: plain text isn't a package type.
+        let configuration = RegrantConfiguration.make(for: record("/Users/me/Archive.txt"), recorded: RecordedValues(isDirectory: true))
+
+        #expect(configuration.allowsFolders)
+        #expect(!configuration.allowsFiles)
+    }
+
+    @Test func anExtensionNothingDeclaresOffersFoldersAndFiles() throws {
+        let path = "/Users/me/Project.swiftbookmarksunknownext"
+        let configuration = RegrantConfiguration.make(for: record(path), recorded: RecordedValues(isDirectory: true), fileTypes: [.json])
+        let made = try #require(UTType(filenameExtension: "swiftbookmarksunknownext"))
+
+        #expect(!made.isDeclared)
+        #expect(configuration.allowsFolders)
+        #expect(configuration.allowedContentTypes == [.json, made])
+    }
+
+    @Test func anExtensionWithoutAnyTypeOffersFoldersAndTheGivenFiles() {
+        let offer = Offer(isDirectory: true, pathExtension: "x", fileTypes: [.json]) { _ in nil }
+
+        #expect(offer == Offer(allowsFolders: true, contentTypes: [.json]))
+    }
+
+    @Test func thePlainLookupAloneWouldMissPackageTypes() throws {
+        // Why `systemType` asks for a package first.
+        let plain = try #require(UTType(filenameExtension: "rtfd"))
+
+        #expect(!plain.conforms(to: .package))
+        #expect(RegrantConfiguration.Offer.systemType(for: "rtfd") == .rtfd)
+        #expect(RegrantConfiguration.Offer.systemType(for: "txt") == .plainText)
+    }
+
+    @Test func aFileIsNeverOfferedAsAFolderWhateverItsExtension() {
+        let offer = Offer(isDirectory: false, pathExtension: "rtfd", fileTypes: [.item])
+
+        #expect(offer == Offer(allowsFolders: false, contentTypes: [.item]))
+    }
+
+    @Test func withoutRecordedValuesAPackagePathCountsAsAFile() {
+        let configuration = RegrantConfiguration.make(for: record("/Users/me/Notes.rtfd"), recorded: nil)
+
+        #expect(!configuration.allowsFolders)
+        #expect(configuration.allowsFiles)
+    }
+}
+
 @Suite("GrantMapping")
 struct GrantMappingTests {
     struct Failure: Error {}
@@ -144,6 +232,17 @@ struct OpenPanelPickerTests {
         #expect(panel.canCreateDirectories)
         #expect(panel.showsHiddenFiles)
         #expect(panel.resolvesAliases)
+    }
+
+    @Test func aPanelForAPackageLetsItBeChosen() {
+        let record = BookmarkRecord<String, NoMetadata>(key: "k", data: BookmarkData(Data()), kind: .appScoped(.readWrite), lastKnownPath: "/Users/me/Notes.rtfd", createdAt: Date(), metadata: NoMetadata())
+        let panel = NSOpenPanel()
+
+        OpenPanelPicker.configure(panel, with: RegrantConfiguration.make(for: record, recorded: RecordedValues(isDirectory: true)))
+
+        #expect(panel.canChooseFiles)
+        #expect(!panel.canChooseDirectories)
+        #expect(panel.allowedContentTypes.contains(.rtfd))
     }
 
     @Test func regrantingAnUnknownKeyFailsWithoutAPanel() async {

@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a full review of the package. Each has regression tests.
+
+### Fixed
+
+- **A crash in `AccessRegistry.lease(covering:)`.** When the last lease on the covering item ended at the same moment, the registry locked itself twice or unwrapped `nil`.
+- `AccessRegistry.endAll()` and `BookmarkStore.endAllAccess()` now also stop access held through keys that were detached, such as leases on a record that was forgotten or re-granted. `startedScopeCount` counts them.
+- A path-only record that got its bookmark is no longer marked unavailable, or dropped, by the late failure of an older attempt for its path.
+- A path-only record another process pointed at a new path is no longer overwritten by a resolution of the old path, also with a persistence that doesn't store record state.
+- `BookmarkStore.lease(covering:)` skips a stored item that has moved and no longer contains the URL, and tries the next one, instead of returning a lease that doesn't cover it. It also resolves its own bookmark when the only active scope around the URL is one the App Sandbox refused to start.
+- A cancelled caller of `add(pathOnly:)`, `add(copyOf:)`, `updateLastKnownPath(_:to:)`, `key(matching:)` or `lease(covering:)` gets `.cancelled`. Before, the cancelled inspection read as "no identity", which could store a duplicate or erase a record's identity.
+- Re-granting a key to another item that has no file identity no longer keeps the previous item's identity.
+- Validators and the saving of an added or re-granted item are one step within a process: two concurrent adds can't both pass `.noOverlap` or `.noDuplicate`. `requiresSameItemOnRegrant` is checked against the record as it is stored when the re-grant is saved.
+- Record dates are kept in whole seconds, which is what the built-in storage formats write. Before, every save made every other record look changed to `updates()` subscribers, and a record read back differed from the one saved.
+- `DocumentBookmarks.replaceDocument` fails with `.missing` for a document that is gone, instead of creating a new file at its old path and reporting success, and works for a document opened through a symbolic link.
+- `SandboxEnvironment.realHomeDirectory` returns the real home folder on Mac Catalyst too, so `.notTooBroad` checks against it.
+- Re-granting a package, such as an `.rtfd` document or an app, offers it as a file. A folders-only picker couldn't select it.
+- `DocumentPicker.choose` returns an empty array instead of waiting for ever when its presenter can't present or the picker is dismissed from code, and when the calling task is cancelled.
+- `bookmarkRegrant`: after the key is set to `nil`, or to a key without a record, while the importer is up, what the importer reports is dropped and a pick is given up, instead of re-granting the earlier key. The importer is left for the user to close: SwiftUI can't close one from code without it never presenting again, which the integration host now checks. An importer that goes away without reporting counts as cancelled, so its key no longer stays set.
+- Several `bookmarkRegrant` and `bookmarkImporter` modifiers on one view each present. Before, only the outermost did, because SwiftUI presents one file importer per view; each now attaches to an invisible view of its own. A plain `fileImporter` applied after them still hides them, as the documentation says.
+- `JSONFilePersistence`: a last good copy that can't be used is moved to `<name>.last-good.unusable-<timestamp>` instead of being written over later, and one that can't be read fails the load and leaves every file in place.
+- `MigratingPersistence` imports nothing while its base holds records only a newer version can read; the import could have replaced them.
+- A missing item on a volume whose mount point another volume has taken fails with `.volumeUnavailable`, not `.missing`, when the record's identity names the original volume.
+- With validators, an item that isn't there fails with `.missing`, as it does without them, not with `.refused(.uninspectable)`.
+- `BookmarkService.beginAccess(to:)` and `withAccess(to:_:)` fail with `.cancelled` for a task that is already cancelled, giving the grant up.
+- `SystemBookmarkEngine.namesAreCaseSensitive(at:)` no longer answers with the boot volume's setting for an item on another volume that it can't see.
+- `updateLastKnownPath(_:to:)` with the path a path-only record already has refreshes the record when another file is there now.
+- Merging a record with `DuplicateHandling.returnExisting` never moves `lastUsedAt` backwards.
+- A change that fails on the stored records, such as `markUsed` for a key another process removed, leaves the store reporting the records as they are stored.
+
+### Added
+
+- The package ships a privacy manifest for the required-reason APIs it calls; see the README.
+- `FakeBookmarkEngine.isClean` and `BalanceReport.isClean`, `makeAppContainer(at:)`, and `Bool` results from `moveItem(from:to:)` and `removeItem(at:)`.
+
+### Changed
+
+- **`FakeBookmarkEngine` refuses what the App Sandbox refuses**, so tests that passed only because the fake was lenient now fail as the app would. A URL from a reference or alias bookmark starts no access. In a sandboxed environment, replacing an item, reading and writing an alias file, and creating or resolving a document-scoped bookmark need access to the item, the alias location or the anchor document: give a document the app has open its access with `makeAccessibleWithoutGrant(_:)` or a grant. Alias files follow moves and go away with their file, and a mounted volume has a root item.
+- Log messages no longer include storage file names and defaults keys as public values.
+- Documentation: bounded buffering policies for `updates()` and `evictions()` drop updates silently; a leased record can be evicted; what `timeout` covers; what the built-in formats keep of fields they don't know.
+- CI runs the tests on the iOS simulator and as a Mac Catalyst build, and builds the integration host's Mac and iOS apps with their tests.
+- The integration host has tests that present the system's file importer, in a sandboxed Mac app and in a new iOS host app.
+
 ## 0.2.1
 
 ### Changed
@@ -50,3 +94,7 @@ Nothing is removed and every new parameter has a default. Code written for 0.1.0
 - Sandboxed apps see `.missing` rather than `.needsRegrant` for deleted items, which changes what `FailureHandling` drops and what an app offers the user. A scope key that doesn't match an item that's still there stays `.needsRegrant`.
 - Tests on iOS, visionOS or Mac Catalyst hosts that relied on `FakeBookmarkEngine()` simulating a Mac must pass `environment: SandboxEnvironment(platform: .macOS, isSandboxed: true)`.
 - The JSON format keeps its schema version. Records gain optional `lastUsedAt` and `isPinned` fields, which 0.1.0 keeps unread and writes back. Path-only records are written without `data`, so 0.1.0 can't decode them and keeps them verbatim; records with a bookmark are written as before.
+
+## 0.1.0
+
+The first tagged version: `Bookmarks` (every bookmark kind, balanced access leases, stale refresh, typed failures, `BookmarkStore` with pluggable persistence), `BookmarksUI` (open panel, SwiftUI importer and drop) and `BookmarksTesting` (`FakeBookmarkEngine`, `ScriptedPersistence`).

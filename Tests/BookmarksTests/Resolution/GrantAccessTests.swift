@@ -1,7 +1,14 @@
 @testable import Bookmarks
 import BookmarksTesting
 import Foundation
+import Synchronization
 import Testing
+
+private final class Flag: Sendable {
+    private let value = Mutex(false)
+    var isSet: Bool { value.withLock { $0 } }
+    func set() { value.withLock { $0 = true } }
+}
 
 @Suite("BookmarkService: one-shot access to grants")
 struct GrantAccessTests {
@@ -27,6 +34,58 @@ struct GrantAccessTests {
         lease.end()
         #expect(engine.isBalanced, "\(engine.balanceReport)")
         #expect(engine.calls.creations == 0)
+    }
+
+    /// Runs `body` in a task that is cancelled before it starts.
+    func cancelled<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async -> (value: T?, error: BookmarkError?) {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await body()
+        }
+        do {
+            return (try await task.value, nil)
+        } catch {
+            return (nil, error as? BookmarkError)
+        }
+    }
+
+    @Test(arguments: [Grant.Origin.openPanel, .fileImporter, .alreadyAccessible])
+    func aCancelledCallerGetsNoAccessAndTheGrantIsGivenUp(_ origin: Grant.Origin) async {
+        let grant = grant(origin)
+        let service = service
+
+        let result = await cancelled { try await service.beginAccess(to: grant) }
+
+        #expect(result.value == nil)
+        #expect(result.error?.failure == .cancelled)
+        #expect(grant.isConsumed)
+        #expect(engine.calls.starts == 0)
+        #expect(engine.isBalanced, "\(engine.balanceReport)")
+    }
+
+    @Test func aCancelledCallersBodyNeverRuns() async {
+        let grant = grant(.openPanel)
+        let service = service
+        let ran = Flag()
+
+        let result = await cancelled {
+            try await service.withAccess(to: grant) { _ in ran.set() }
+        }
+
+        #expect(!ran.isSet)
+        #expect((result.error)?.failure == .cancelled || result.value == nil)
+        #expect(engine.isBalanced, "\(engine.balanceReport)")
+    }
+
+    @Test func aGrantAlreadyUsedStillReportsCancellationFirst() async throws {
+        let grant = grant(.openPanel)
+        let service = service
+        try await service.beginAccess(to: grant).end()
+
+        let result = await cancelled { try await service.beginAccess(to: grant) }
+
+        #expect(result.error?.failure == .cancelled)
+        #expect(engine.isBalanced, "\(engine.balanceReport)")
     }
 
     @Test(arguments: [Grant.Origin.fileImporter, .documentPicker])

@@ -71,9 +71,98 @@ struct ReplacingTests {
         #expect(try contents(of: file) == "one")
     }
 
+    @Test func replacingAMissingItemFailsAndCreatesNothing() throws {
+        defer { sandbox.remove() }
+        let folder = try sandbox.makeDirectory("Folder")
+        let gone = folder.appending(path: "Gone.txt")
+
+        let error = #expect(throws: CocoaError.self) {
+            try engine.replaceItem(at: gone) { url in try Data("new".utf8).write(to: url) }
+        }
+
+        #expect(error?.code == .fileNoSuchFile)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).isEmpty)
+    }
+
+    @Test func theWriterIsNeverCalledForAMissingItem() throws {
+        defer { sandbox.remove() }
+        let gone = try sandbox.makeDirectory("Folder").appending(path: "Gone.txt")
+        var wasCalled = false
+
+        #expect(throws: CocoaError.self) { try engine.replaceItem(at: gone) { _ in wasCalled = true } }
+
+        #expect(!wasCalled)
+    }
+
+    /// The user moved the open document: saving must not leave a second file at the old path.
+    @Test func aDocumentThatWasMovedAwayIsReportedMissing() async throws {
+        defer { sandbox.remove() }
+        let document = try sandbox.makeFile("Report.txt", contents: "one")
+        let moved = sandbox.url("Moved.txt")
+        try FileManager.default.moveItem(at: document, to: moved)
+
+        let error = await #expect(throws: BookmarkError.self) {
+            try await BookmarkService(engine: engine).documents(anchoredOn: document).replaceDocument(with: Data("two".utf8))
+        }
+
+        #expect(error?.failure == .missing)
+        #expect(!FileManager.default.fileExists(atPath: document.path(percentEncoded: false)))
+        #expect(try contents(of: moved) == "one")
+    }
+
+    @Test func replacingThroughASymbolicLinkReplacesItsTargetAndKeepsTheLink() throws {
+        defer { sandbox.remove() }
+        let target = try sandbox.makeFile("Real/File.txt", contents: "one")
+        try setAttribute(on: target)
+        let link = sandbox.url("Link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        try engine.replaceItem(at: link) { url in try Data("two".utf8).write(to: url) }
+
+        #expect(try contents(of: target) == "two")
+        #expect(try contents(of: link) == "two")
+        #expect(hasAttribute(target))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false)) == target.path(percentEncoded: false))
+    }
+
+    @Test func replacingThroughASymbolicLinkedFolderWorks() throws {
+        defer { sandbox.remove() }
+        let target = try sandbox.makeFile("Real/File.txt", contents: "one")
+        let folderLink = sandbox.url("Alias")
+        try FileManager.default.createSymbolicLink(at: folderLink, withDestinationURL: target.deletingLastPathComponent())
+
+        try engine.replaceItem(at: folderLink.appending(path: "File.txt")) { url in try Data("two".utf8).write(to: url) }
+
+        #expect(try contents(of: target) == "two")
+    }
+
+    @Test func aDocumentOpenedThroughASymbolicLinkIsSaved() async throws {
+        defer { sandbox.remove() }
+        let target = try sandbox.makeFile("Real/Report.txt", contents: "one")
+        let link = sandbox.url("Report.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        try await BookmarkService(engine: engine).documents(anchoredOn: link).replaceDocument(with: Data("two".utf8))
+
+        #expect(try contents(of: target) == "two")
+    }
+
+    @Test func aSymbolicLinkToNothingIsMissing() throws {
+        defer { sandbox.remove() }
+        let link = try sandbox.makeDirectory("Folder").appending(path: "Dangling.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: sandbox.url("Nowhere.txt"))
+
+        let error = #expect(throws: CocoaError.self) {
+            try engine.replaceItem(at: link) { url in try Data("new".utf8).write(to: url) }
+        }
+
+        #expect(error?.code == .fileNoSuchFile)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.url("Nowhere.txt").path(percentEncoded: false)))
+    }
+
     @Test func documentsAreReplacedWithTheirAttributes() async throws {
         defer { sandbox.remove() }
-        let document = try sandbox.makeFile("Project.braceform", contents: "one")
+        let document = try sandbox.makeFile("Project.plan", contents: "one")
         try setAttribute(on: document)
         let documents = BookmarkService(engine: engine).documents(anchoredOn: document)
 
@@ -85,7 +174,7 @@ struct ReplacingTests {
 
     @Test func aWriterThatWritesNothingFails() async throws {
         defer { sandbox.remove() }
-        let document = try sandbox.makeFile("Project.braceform", contents: "one")
+        let document = try sandbox.makeFile("Project.plan", contents: "one")
 
         let error = await #expect(throws: BookmarkError.self) {
             try await BookmarkService(engine: engine).documents(anchoredOn: document).replaceDocument { _ in }
@@ -252,7 +341,7 @@ struct PortableStoreTests {
         let folder = try sandbox.makeDirectory("Destination")
 
         let written = try await service.withAccess(to: Grant(url: folder, origin: .fileImporter)) { url in
-            let file = url.appending(path: "Project.braceform")
+            let file = url.appending(path: "Project.plan")
             try Data("project".utf8).write(to: file)
             return file
         }
