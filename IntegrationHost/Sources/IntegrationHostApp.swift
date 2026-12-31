@@ -18,6 +18,10 @@ struct IntegrationHostApp: App {
 
 /// Receives folders opened from the Finder, the Dock or `open -a`, and probes them as drops are.
 final class FinderOpenDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AnchorProbe.runIfRequested()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         ProbeModel.shared.handle(urls.map { Grant(url: $0, origin: .finderOpen) })
     }

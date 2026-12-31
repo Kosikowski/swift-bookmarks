@@ -100,16 +100,32 @@ targets:
         BUNDLE_LOADER: $(TEST_HOST)
         GENERATE_INFOPLIST_FILE: YES
 
+  # Taps in the system's document picker, which only a UI test can reach.
+  BookmarksIntegrationHostiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - iOS/UITests
+    dependencies:
+      - target: BookmarksIntegrationHostiOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: BookmarksIntegrationHostiOS
+
 schemes:
   BookmarksIntegrationHostiOS:
     build:
       targets:
         BookmarksIntegrationHostiOS: all
         BookmarksIntegrationHostiOSTests: [test]
+        BookmarksIntegrationHostiOSUITests: [test]
     test:
       config: Debug
       targets:
         - BookmarksIntegrationHostiOSTests
+        - BookmarksIntegrationHostiOSUITests
   BookmarksIntegrationHost:
     build:
       targets:

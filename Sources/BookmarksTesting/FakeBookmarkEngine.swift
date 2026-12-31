@@ -345,10 +345,11 @@ public final class FakeBookmarkEngine: FileSystemEngine {
                     throw CocoaError.error(.fileReadNoSuchFile)
                 }
                 // The bookmark's key is written to the document, and the sandbox refuses
-                // targets in the app's container.
+                // targets in the app's container. A document the app can't reach fails with
+                // 256, as scripts/probe-document-anchor-access.sh found the system does.
                 if environment.isSandboxed {
                     guard state.hasAccess(to: document.fakePath) else {
-                        throw CocoaError.error(.fileWriteNoPermission)
+                        throw CocoaError.error(.fileReadUnknown)
                     }
                     guard !state.isInContainer(path) else {
                         throw CocoaError.error(.fileReadNoPermission)
@@ -410,9 +411,10 @@ public final class FakeBookmarkEngine: FileSystemEngine {
                 guard let anchor = state.item(at: document.fakePath) else {
                     throw CocoaError.error(.fileNoSuchFile)
                 }
-                // The key is read from the document.
+                // The key is read from the document, and the system answers 256 for one the
+                // app can't reach, as it does when creating.
                 if environment.isSandboxed, !state.hasAccess(to: document.fakePath) {
-                    throw CocoaError.error(.fileReadNoPermission)
+                    throw CocoaError.error(.fileReadUnknown)
                 }
                 guard let key = state.documentKeys[anchor.id] else {
                     throw CocoaError.error(.fileReadUnknown)

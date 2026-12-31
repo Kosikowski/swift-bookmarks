@@ -44,7 +44,7 @@ Fixes from a full review of the package. Each has regression tests.
 - Log messages no longer include storage file names and defaults keys as public values.
 - Documentation: bounded buffering policies for `updates()` and `evictions()` drop updates silently; a leased record can be evicted; what `timeout` covers; what the built-in formats keep of fields they don't know.
 - CI runs the tests on the iOS simulator and as a Mac Catalyst build, and builds the integration host's Mac and iOS apps with their tests.
-- The integration host has tests that present the system's file importer, in a sandboxed Mac app and in a new iOS host app.
+- The integration host has tests that present the system's file importer, in a sandboxed Mac app and in a new iOS host app, UI tests that cancel and pick in the iOS document picker, and a probe that checked against the App Sandbox that a document the app can't reach can't anchor document-scoped bookmarks. `FakeBookmarkEngine` now fails that case with the system's code, 256.
 
 ## 0.2.1
 

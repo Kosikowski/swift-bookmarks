@@ -255,7 +255,8 @@ struct FakeFidelityTests {
         }
 
         @Test func creatingNeedsAccessToTheDocument() throws {
-            #expect(base.code { _ = try base.bookmark("/a", options: [.scope], document: "/doc") } == NSFileWriteNoPermissionError)
+            // 256, as the system answers: scripts/probe-document-anchor-access.sh.
+            #expect(base.code { _ = try base.bookmark("/a", options: [.scope], document: "/doc") } == NSFileReadUnknownError)
 
             engine.makeAccessibleWithoutGrant("/doc")
             _ = try base.bookmark("/a", options: [.scope], document: "/doc")
@@ -266,7 +267,7 @@ struct FakeFidelityTests {
             let data = try base.bookmark("/a", options: [.scope], document: "/doc")
             engine.stopAccessing(opened.url)
 
-            #expect(base.code { _ = try engine.resolve(data, options: [.scope], relativeTo: URL(filePath: "/doc")) } == NSFileReadNoPermissionError)
+            #expect(base.code { _ = try engine.resolve(data, options: [.scope], relativeTo: URL(filePath: "/doc")) } == NSFileReadUnknownError)
             #expect(engine.startAccessing(opened.url))
             _ = try engine.resolve(data, options: [.scope], relativeTo: URL(filePath: "/doc"))
             engine.stopAccessing(opened.url)
@@ -316,6 +317,27 @@ struct FakeFidelityTests {
             engine.addItem(at: "/Downloads/image.png", isDirectory: false)
 
             _ = try engine.makeBookmark(for: URL(filePath: "/Downloads/image.png"), options: [.scope], includingResourceValuesFor: [], relativeTo: URL(filePath: "/doc"))
+        }
+
+        /// What an app sees through the library, as the system showed it: `.denied` both ways.
+        @Test func anAnchorTheAppCantReachIsDeniedForCreatingAndResolving() async throws {
+            let service = BookmarkService(engine: engine, ledger: ScopeLedger())
+            engine.addItem(at: "/target.png", isDirectory: false)
+            engine.makeAccessibleWithoutGrant("/target.png")
+            let documents = service.documents(anchoredOn: URL(filePath: "/doc"))
+
+            let createError = await #expect(throws: BookmarkError.self) {
+                try await documents.create(for: Grant(url: URL(filePath: "/target.png"), origin: .alreadyAccessible))
+            }
+            let opened = engine.grant("/doc", origin: .openPanel)
+            let data = try await documents.create(for: Grant(url: URL(filePath: "/target.png"), origin: .alreadyAccessible))
+            engine.stopAccessing(opened.url)
+            let resolveError = await #expect(throws: BookmarkError.self) { try await documents.resolve(data) }
+
+            #expect(createError?.failure == .denied)
+            #expect(resolveError?.failure == .denied)
+            #expect((createError?.underlying as NSError?)?.code == NSFileReadUnknownError)
+            #expect((resolveError?.underlying as NSError?)?.code == NSFileReadUnknownError)
         }
 
         /// What an app sees through the library.

@@ -11,6 +11,7 @@ are in `IntegrationHost/`, described in its [README](../IntegrationHost/README.m
 
 | Script | What it does | Needs |
 | --- | --- | --- |
+| `probe-document-anchor-access.sh` | Builds the sandboxed host app and launches it on its own to ask the App Sandbox whether a document the app can't reach can anchor document-scoped bookmarks. | Xcode, xcodegen, a logged-in session. Works in folders of its own in `~/Downloads` and `/private/tmp`, removed afterwards. |
 | `first-simulator.sh` | Prints the identifier of an available simulator, newest runtime first, for `xcodebuild -destination`. CI uses it to run the tests on the iOS simulator. | Xcode with a simulator runtime of the platform. |
 
 ## Research experiments: `docs/research/experiments/`
@@ -32,4 +33,5 @@ call Apple's bookmark API directly and don't use the package.
 
 | Folder | What it holds |
 | --- | --- |
+| [`test-logs/document-anchor-access/`](../test-logs/document-anchor-access/README.md) | The run of `probe-document-anchor-access.sh` that checked the testing fake's anchor rule against the system, and what it settled. |
 | [`test-logs/code-review-2026-12/`](../test-logs/code-review-2026-12/README.md) | Three scripts that first showed bugs found in the December 2026 review, with their output and the regression tests that replaced them. |
