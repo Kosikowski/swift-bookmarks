@@ -10,9 +10,13 @@ import os
 /// step, so use ``JSONFilePersistence`` for records that several processes change.
 ///
 /// What ``JSONFilePersistence`` says about fields added to `Metadata` and about dates applies
-/// here too. On iOS, an app launched in the background before the device is first unlocked
-/// can find its defaults empty, and a change saved then would replace the stored records with
-/// only the new ones: load the store once protected data is available.
+/// here too.
+///
+/// On iOS, iPadOS and visionOS, an app launched in the background before the device is first
+/// unlocked finds its defaults empty. Loading and saving then fail with
+/// ``PersistenceError/Reason/readFailed`` instead of reading as "no records", so a store
+/// doesn't start empty and replace the stored records with its next change; it loads again
+/// the next time it's used. ``ProtectedDataAvailability`` decides, and can be replaced.
 public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metadata: Sendable & Codable>: BookmarkPersistence, UnreadableRecordsHolding {
     /// The defaults key holding the records.
     public let key: String
@@ -20,12 +24,23 @@ public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metada
     public let suiteName: String?
     /// What happens to undecodable data.
     public let corruption: CorruptionHandling
+    /// Whether the defaults can be read now, or are still locked since the device started.
+    public let protectedData: ProtectedDataAvailability
 
     /// Creates a persistence for `key` in the given suite.
-    public init(key: String, suiteName: String? = nil, corruption: CorruptionHandling = .quarantine) {
+    ///
+    /// - Parameter protectedData: Whether the defaults can be read now. The default asks the
+    ///   system; see ``ProtectedDataAvailability/system``.
+    public init(
+        key: String,
+        suiteName: String? = nil,
+        corruption: CorruptionHandling = .quarantine,
+        protectedData: ProtectedDataAvailability = .system
+    ) {
         self.key = key
         self.suiteName = suiteName
         self.corruption = corruption
+        self.protectedData = protectedData
     }
 
     /// The key that receives undecodable data.
@@ -73,6 +88,11 @@ public struct UserDefaultsPersistence<Key: Hashable & Sendable & Codable, Metada
     }
 
     private func defaults() throws(PersistenceError) -> UserDefaults {
+        // Locked defaults read as empty, which must not pass for "nothing stored".
+        guard protectedData.isAvailable else {
+            Log.persistence.error("Stored bookmarks can't be read until the device is unlocked for the first time")
+            throw PersistenceError(.readFailed, underlying: CocoaError(.fileReadNoPermission) as NSError)
+        }
         guard let suiteName else { return .standard }
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             throw PersistenceError(.readFailed)

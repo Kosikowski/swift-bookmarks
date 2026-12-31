@@ -23,6 +23,7 @@ Fixes from a full review of the package. Each has regression tests.
 - Several `bookmarkRegrant` and `bookmarkImporter` modifiers on one view each present. Before, only the outermost did, because SwiftUI presents one file importer per view; each now attaches to an invisible view of its own. A plain `fileImporter` applied after them still hides them, as the documentation says.
 - `JSONFilePersistence`: a last good copy that can't be used is moved to `<name>.last-good.unusable-<timestamp>` instead of being written over later, and one that can't be read fails the load and leaves every file in place.
 - `MigratingPersistence` imports nothing while its base holds records only a newer version can read; the import could have replaced them.
+- `UserDefaultsPersistence` fails loading and saving with `.readFailed` while the defaults are still locked because the device hasn't been unlocked since it started (iOS, iPadOS, visionOS). Before, the locked defaults read as "no records", and the store's next change replaced what was stored.
 - A missing item on a volume whose mount point another volume has taken fails with `.volumeUnavailable`, not `.missing`, when the record's identity names the original volume.
 - With validators, an item that isn't there fails with `.missing`, as it does without them, not with `.refused(.uninspectable)`.
 - `BookmarkService.beginAccess(to:)` and `withAccess(to:_:)` fail with `.cancelled` for a task that is already cancelled, giving the grant up.
@@ -34,6 +35,7 @@ Fixes from a full review of the package. Each has regression tests.
 ### Added
 
 - The package ships a privacy manifest for the required-reason APIs it calls; see the README.
+- `ProtectedDataAvailability`, which `UserDefaultsPersistence(key:suiteName:corruption:protectedData:)` asks whether the defaults can be read. The default asks the system through a small marker file in the app's caches folder, without UIKit; pass your own to use `UIApplication.isProtectedDataAvailable`.
 - `FakeBookmarkEngine.isClean` and `BalanceReport.isClean`, `makeAppContainer(at:)`, and `Bool` results from `moveItem(from:to:)` and `removeItem(at:)`.
 
 ### Changed

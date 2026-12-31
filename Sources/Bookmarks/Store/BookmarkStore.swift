@@ -229,7 +229,9 @@ public actor BookmarkStore<Key: Hashable & Sendable, Metadata: Sendable & Equata
     /// Apps that keep their own data under the store's keys clear it here. Call it before
     /// adding records, such as right after creating the store; each call returns a new
     /// stream. A record is evicted whether or not it's leased: its leases keep their access
-    /// until they end, so check ``activeKeys`` before clearing data the app still has open.
+    /// until they end, but its key is gone, so ``activeKeys`` no longer lists it. An app that
+    /// may have the item open asks the lease it holds, ``AccessLease/isActive``, before
+    /// clearing the item's data.
     /// Keep the default unbounded policy for that: a bounded one drops evictions
     /// silently once its buffer is full, and the data of a dropped one is never cleared. Records removed with ``forget(_:)`` aren't reported, and records another process
     /// removed arrive only as ``StoreChange/removed(_:)`` updates.
